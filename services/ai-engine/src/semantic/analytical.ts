@@ -389,7 +389,7 @@ export function freezeReqs(reqs: ReqTemplate[]): ReqTemplate[] {
     dimensions: r.dimensions ? Object.freeze([...r.dimensions]) : undefined,
     columns: r.columns ? Object.freeze([...r.columns]) : undefined,
     series: r.series ? Object.freeze(r.series.map((s) => Object.freeze([...s]))) : undefined,
-    covers: r.covers ? Object.freeze([...r.covers]) : undefined,
+    covers: r.covers ? Object.freeze(r.covers.map((c) => c.slice(0, 120)).slice(0, 12)) : undefined,
     pipeline: r.pipeline ? Object.freeze({
       source: Object.freeze({ ...r.pipeline.source }),
       steps: Object.freeze(r.pipeline.steps.map((s) => Object.freeze({ ...s }))),

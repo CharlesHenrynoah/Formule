@@ -135,7 +135,7 @@ export function assembleSpec(input: {
       ...(t.limit != null ? { limit: t.limit } : {}),
       ...(t.measures ?? t.measure ? { measures: [...(t.measures ?? t.measure ?? [])] } : {}),
       ...(t.transform ? { transform: t.transform } : {}),
-      ...(t.covers?.length ? { covers: [...t.covers] } : {}),
+      ...(t.covers?.length ? { covers: t.covers.map((c) => c.slice(0, 120)).slice(0, 12) } : {}),
       ...(t.pipeline?.steps?.length ? { pipeline: t.pipeline as Requirement['pipeline'] } : {}),
     };
   });

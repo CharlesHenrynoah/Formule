@@ -2,11 +2,13 @@
  * Régression consolidation post PR#6/#7 — budgets, docs, args, dérivés, couverture structurée.
  */
 import { describe, expect, it } from 'vitest';
+import { AppSpecSchema } from '@formule/contracts';
 import { createRuntimeBudgets, McpBudget } from '../src/semantic/budgets.js';
 import { wantsDocumentation, planAcquisitions } from '../src/semantic/acquire-plan.js';
 import { isDerivedDataset, recomputeDerivedDatasets } from '../src/semantic/fusion.js';
 import { freezeReqs } from '../src/semantic/analytical.js';
 import { intentKey, sealContract, structuredCoverageGaps } from '../src/semantic/contract-guard.js';
+import { assembleSpec } from '../src/semantic/plan.js';
 import { validate } from '../src/discovery/args-synth.js';
 import { datasetOf, type Dataset } from '../src/semantic/resolve.js';
 import type { ReqTemplate } from '../src/semantic/lexicon.js';
@@ -198,6 +200,26 @@ describe('consolidation · chrome UI hors gaps d’acquisition', () => {
     expect(sealed.constraints.global.length + sealed.constraints.design.length + sealed.constraints.interactions.length).toBeGreaterThan(0);
     const gaps = structuredCoverageGaps(sealed.coverage, sealed.reqs, sealed.constraints);
     expect(gaps.filter((g) => /intitul|bouton|en haut/i.test(g))).toEqual([]);
+  });
+
+  it('tronque covers >120 pour ne pas faire échouer AppSpec en CONTRACT', () => {
+    const long = 'Proportion des actifs en hausse ou en baisse sur 24h parmi les cent premiers du marché mondial des cryptomonnaies suivis via CoinGecko';
+    expect(long.length).toBeGreaterThan(120);
+    const sealed = sealContract(
+      'Crypto dashboard avec dominance et proportions',
+      [req({ id: 'r8', label: 'Parts hausse/baisse', view: 'kpi', operation: 'ratio', covers: [long] })],
+      [long, 'Dominance mondiale du Bitcoin'],
+      { global: [], design: [], interactions: [], reliability: [] },
+    );
+    for (const r of sealed.reqs) {
+      for (const c of r.covers ?? []) expect(c.length).toBeLessThanOrEqual(120);
+    }
+    const planned = sealed.reqs.map((tpl) => ({ tpl, status: 'missing' as const, reason: 'test' }));
+    const spec = assembleSpec({
+      u: { title: 'T', mission: 'M', reqs: sealed.reqs, commands: [], simulation: false, generic: false },
+      planned, datasets: new Map(), actions: [], demo: true, prompt: 'x', pointsLocked: true, constraints: sealed.constraints,
+    });
+    expect(AppSpecSchema.safeParse(spec).success).toBe(true);
   });
 
   it('ne bloque pas les faux positifs EN title/layout/refresh (Crypto Pulse)', () => {

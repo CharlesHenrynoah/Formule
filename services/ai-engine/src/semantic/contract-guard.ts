@@ -195,11 +195,12 @@ function attachOrphanCoverage(reqs: ReqTemplate[], coverage: string[]): ReqTempl
         // KPI sans entité : OK si viewHit.
         if ((r.entities?.length ?? 0) >= 2) continue;
       }
-      added.push(c);
+      // coverage peut aller jusqu'à 160 ; Requirement.covers ≤ 120 — tronquer ici sinon AppSpec crash en CONTRACT.
+      added.push(c.slice(0, 120));
       existing.add(n);
     }
     if (!added.length) return r;
-    return { ...r, covers: [...(r.covers ?? []), ...added] };
+    return { ...r, covers: [...(r.covers ?? []), ...added].map((x) => x.slice(0, 120)).slice(0, 12) };
   });
 }
 

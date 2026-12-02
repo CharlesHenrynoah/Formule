@@ -155,13 +155,14 @@ const AcquisitionGroupSchema = z.object({
   dataNotDocs: z.preprocess((v) => v == null ? undefined : v, z.boolean().default(true)),
 });
 
+// ≤120 : même plafond que Requirement.covers — évite CONTRACT FAILED après attachOrphanCoverage.
 const strList = (max: number) => z.preprocess((v) => {
   if (v == null) return [];
-  if (typeof v === 'string') return v.trim() ? [v.slice(0, 160)] : [];
-  if (Array.isArray(v)) return v.map((x) => String(x).slice(0, 160)).filter(Boolean).slice(0, max);
-  if (typeof v === 'object') return Object.values(v as object).map((x) => String(x).slice(0, 160)).filter(Boolean).slice(0, max);
+  if (typeof v === 'string') return v.trim() ? [v.slice(0, 120)] : [];
+  if (Array.isArray(v)) return v.map((x) => String(x).slice(0, 120)).filter(Boolean).slice(0, max);
+  if (typeof v === 'object') return Object.values(v as object).map((x) => String(x).slice(0, 120)).filter(Boolean).slice(0, max);
   return [];
-}, z.array(z.string().min(1).max(160)).max(max));
+}, z.array(z.string().min(1).max(120)).max(max));
 
 /** Appel 1 — contrat sémantique intégral. */
 export const InterpretPlanSchema = z.object({
