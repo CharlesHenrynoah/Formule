@@ -13,7 +13,8 @@ export interface Llm { name: 'openai-compatible' | 'mock'; json<T>(messages: Cha
 
 interface ProviderConf { label: string; key: string; base: string; model: string; extra: Record<string, unknown> }
 export function providerConf(): ProviderConf | null {
-  if (process.env.INCEPTION_API_KEY) return { label: 'inception', key: process.env.INCEPTION_API_KEY, base: (process.env.INCEPTION_BASE_URL ?? 'https://api.inceptionlabs.ai/v1').replace(/\/$/, ''), model: process.env.FORMULE_MODEL ?? 'mercury-3', extra: { reasoning_effort: process.env.INCEPTION_REASONING_EFFORT ?? 'medium' } };
+  // low par défaut : medium/high allonge chaque appel (interprétation + liaison + correction) de plusieurs secondes.
+  if (process.env.INCEPTION_API_KEY) return { label: 'inception', key: process.env.INCEPTION_API_KEY, base: (process.env.INCEPTION_BASE_URL ?? 'https://api.inceptionlabs.ai/v1').replace(/\/$/, ''), model: process.env.FORMULE_MODEL ?? 'mercury-3', extra: { reasoning_effort: process.env.INCEPTION_REASONING_EFFORT ?? 'low' } };
   if (process.env.OPENAI_API_KEY) return { label: 'openai', key: process.env.OPENAI_API_KEY, base: (process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, ''), model: process.env.FORMULE_MODEL ?? 'gpt-4o-mini', extra: {} };
   return null;
 }

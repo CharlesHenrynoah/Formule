@@ -182,27 +182,38 @@ export const InterpretPlanSchema = z.object({
 export type InterpretPlan = z.infer<typeof InterpretPlanSchema>;
 export type AcquisitionGroup = z.infer<typeof AcquisitionGroupSchema>;
 
-/** Appel 2 — données + liaison + composition. */
+/** Appel 2 — données + liaison + composition.
+ * Mercury (et d’autres JSON-mode) émettent souvent `null` sur les champs absents :
+ * `z.string().optional()` refuse null → tout le binding était jeté (« liaison IA invalide »).
+ */
 export const BindComposeSchema = z.object({
-  bindings: z.array(z.object({
-    requirementId: z.string().min(1).max(40),
-    queryId: z.string().max(40).optional(),
-    measure: z.string().max(80).optional(),
-    label: z.string().max(80).optional(),
-    operation: z.enum(AGGS).optional(),
-    visualization: z.enum(VIEW_KINDS).optional(),
+  bindings: z.preprocess((v) => (Array.isArray(v) ? v : v && typeof v === 'object' ? Object.values(v as object) : []), z.array(z.object({
+    requirementId: z.preprocess((v) => (v == null ? '' : String(v).slice(0, 40)), z.string().min(1).max(40)),
+    queryId: z.preprocess((v) => (absent(v) === undefined ? undefined : String(v).slice(0, 40)), z.string().max(40).optional()),
+    measure: z.preprocess((v) => (absent(v) === undefined ? undefined : String(v).slice(0, 80)), z.string().max(80).optional()),
+    label: z.preprocess((v) => (absent(v) === undefined ? undefined : String(v).slice(0, 80)), z.string().max(80).optional()),
+    operation: AggEnum,
+    visualization: ViewEnum,
     transform: TransformEnum,
-    filters: z.array(FilterSchema).max(4).optional(),
-    unsatisfied: z.boolean().optional(),
-    reason: z.string().max(200).optional(),
-    section: z.string().max(40).optional(),
-    limit: z.number().int().min(1).max(50).optional(),
-  })).max(40),
-  layout: z.array(z.object({
-    requirementId: z.string().max(40),
-    section: z.string().max(40).optional(),
-    order: z.number().int().min(0).max(100).optional(),
-  })).max(40).optional(),
+    filters: z.preprocess((v) => (v == null ? undefined : Array.isArray(v) ? v : [v]), z.array(FilterSchema).max(4).optional()),
+    unsatisfied: z.preprocess((v) => (v == null ? undefined : Boolean(v)), z.boolean().optional()),
+    reason: z.preprocess((v) => (absent(v) === undefined ? undefined : String(v).slice(0, 200)), z.string().max(200).optional()),
+    section: z.preprocess((v) => (absent(v) === undefined ? undefined : String(v).slice(0, 40)), z.string().max(40).optional()),
+    limit: z.preprocess((v) => {
+      if (v == null || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(50, Math.max(1, Math.trunc(n))) : undefined;
+    }, z.number().int().min(1).max(50).optional()),
+  })).max(40)),
+  layout: z.preprocess((v) => (v == null ? undefined : Array.isArray(v) ? v : []), z.array(z.object({
+    requirementId: z.preprocess((v) => (v == null ? '' : String(v).slice(0, 40)), z.string().max(40)),
+    section: z.preprocess((v) => (absent(v) === undefined ? undefined : String(v).slice(0, 40)), z.string().max(40).optional()),
+    order: z.preprocess((v) => {
+      if (v == null || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.trunc(n))) : undefined;
+    }, z.number().int().min(0).max(100).optional()),
+  })).max(40).optional()),
 });
 export type BindCompose = z.infer<typeof BindComposeSchema>;
 
@@ -496,19 +507,30 @@ export async function bindAndCompose(
   });
   if (!catalogue.length) return { reqs, source: 'skipped', reason: 'aucune donnée exploitable pour liaison' };
 
+  const t0 = Date.now();
   const raw = await llm.json<unknown>([
     { role: 'system', content: `Tu liais un contrat analytique à des données MCP déjà lues.
 Sens métier des champs, pas ressemblance lexicale. Respecte entities, population, period, limit, transform.
 Ne change PAS visualization/operation/entities/period/population/transform — seulement queryId + measure exacte.
-Aucune substitution silencieuse. unsatisfied=true + reason si impossible. JSON uniquement.` },
+Omets les champs absents (ne mets pas null). unsatisfied=true + reason si impossible. JSON uniquement.` },
     { role: 'user', content: `Consigne : ${fenceUntrusted('demande', prompt, 3000)}
 Exigences : ${JSON.stringify(reqs.map((r) => ({ id: r.id, label: r.label, view: r.view, operation: r.operation ?? r.agg, measures: r.measures ?? r.measure, entities: r.entities, population: r.population, period: r.period, unit: r.unit, transform: r.transform, limit: r.limit, filters: r.filters ?? r.where })))}
 Données : ${fenceUntrusted('donnees', JSON.stringify(catalogue), 8000)}
-Schéma : {"bindings":[...],"layout?":[...]}` },
-  ], 60_000).catch(() => null);
+Schéma : {"bindings":[{"requirementId":"…","queryId":"…","measure":"path.exact?"}],"layout?":[…]}` },
+  ], 60_000).catch((e) => {
+    console.warn(`[ai-engine] liaison LLM échec réseau (${Date.now() - t0}ms) :`, (e as Error).message?.slice?.(0, 120));
+    return null;
+  });
 
+  if (raw == null) {
+    return { reqs, source: 'skipped', reason: `liaison IA sans JSON (${Date.now() - t0}ms) — validation déterministe seule` };
+  }
   const parsed = BindComposeSchema.safeParse(raw);
-  if (!parsed.success) return { reqs, source: 'skipped', reason: 'liaison IA invalide — validation déterministe seule' };
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`).join(' ; ');
+    console.warn(`[ai-engine] liaison IA refusée (${Date.now() - t0}ms) : ${issues}`);
+    return { reqs, source: 'skipped', reason: `liaison IA invalide (${issues}) — validation déterministe seule` };
+  }
 
   const byId = new Map(parsed.data.bindings.map((b) => [b.requirementId, b]));
   const layout = new Map((parsed.data.layout ?? []).map((l) => [l.requirementId, l]));

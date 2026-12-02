@@ -68,6 +68,19 @@ describe('hybrid schemas AI-first', () => {
       note: 'mesure corrigée',
     }).success).toBe(true);
   });
+
+  it('tolère null Mercury sur champs optionnels de liaison (évite « liaison IA invalide »)', () => {
+    const p = BindComposeSchema.safeParse({
+      bindings: [{ requirementId: 'req_nb', queryId: 'q1', measure: null, label: null, operation: null, visualization: null, reason: null, unsatisfied: false }],
+      layout: [],
+    });
+    expect(p.success).toBe(true);
+    if (p.success) {
+      expect(p.data.bindings[0]?.requirementId).toBe('req_nb');
+      expect(p.data.bindings[0]?.queryId).toBe('q1');
+      expect(p.data.bindings[0]?.measure).toBeUndefined();
+    }
+  });
 });
 
 describe('AI-first : pas de contrat syntaxique équivalent', () => {
