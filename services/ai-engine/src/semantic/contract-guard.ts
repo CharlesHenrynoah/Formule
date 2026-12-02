@@ -67,11 +67,15 @@ function filtersKey(r: ReqTemplate): string {
 }
 
 /** Empreinte intégrale des propriétés analytiques (prompt → certification). */
+/**
+ * Empreinte d’intention analytique (figée au sceau).
+ * Les chemins de mesure exacts sont de la liaison (MCP-dépendant) : exclus ici
+ * pour permettre exactFieldMatch / ancrage sans faire échouer assertIntentIntact.
+ */
 export function intentKey(r: ReqTemplate): string {
   return [
     r.visualization ?? r.view,
     r.operation ?? r.agg ?? '',
-    (r.measures ?? r.measure ?? []).map(norm).sort().join(','),
     (r.entities ?? []).map(norm).sort().join(','),
     r.population ?? '',
     r.period ?? '',

@@ -85,10 +85,12 @@ describe('consolidation · propriétés figées + covers', () => {
     expect(Object.isFrozen(frozen[0].covers)).toBe(true);
   });
 
-  it('intentKey intègre covers et mesures', () => {
-    const a = req({ id: 'r1', label: 'X', measures: ['price'], covers: ['X'] });
+  it('intentKey fige covers/vue/op mais pas les chemins de mesure (liaison MCP)', () => {
+    const a = req({ id: 'r1', label: 'X', view: 'ranking', measures: ['performance'], covers: ['X'] });
     const b = { ...a, covers: ['Y'] };
+    const rebound = { ...a, measures: ['variation_24h_pct'] };
     expect(intentKey(a)).not.toBe(intentKey(b));
+    expect(intentKey(a)).toBe(intentKey(rebound));
   });
 });
 

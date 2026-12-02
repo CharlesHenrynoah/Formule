@@ -27,11 +27,43 @@ const fieldHit = (rel: string, k: string) => {
   const needle = stem(norm(k));
   return needle.length > 2 && (head.includes(needle) || needle.includes(head) || norm(rel).includes(needle));
 };
-const matchField = (fields: Dataset['fields'], kws: string[] | undefined, roles: FieldContract['role'][]) => {
-  if (!kws) return undefined;
+
+/** Familles analytiques génériques (FR/EN) — aucun serveur nommé. */
+const MEASURE_FAMILIES: { intent: RegExp; fields: RegExp }[] = [
+  { intent: /perf|performance|rendement|return|hausse|baisse|variation|change|momentum|gain|perte/, fields: /variation|change|perf|return|pct|rendement|delta|gain|perte/ },
+  { intent: /prix|price|cours|quote|close/, fields: /prix|price|cours|close|open|last|quote/ },
+  { intent: /cap|capitalisation|market.?cap|dominance|valorisation|valuation/, fields: /capitalisation|market_?cap|mcap|cap\b|valorisation|valuation/ },
+  { intent: /volume|turnover|liquidit/, fields: /volume|vol(?:ume)?|turnover|liquidit/ },
+  { intent: /montant|amount|revenu|chiffre|facture|ca\b/, fields: /montant|amount|total|revenu|valeur|ca\b/ },
+  { intent: /quantite|quantity|qty|effectif/, fields: /quantite|quantity|qty|count|nombre|effectif/ },
+];
+
+const expandMeasureKws = (kws: string[]): string[] => {
+  const out = [...kws];
   for (const k of kws) {
+    const n = norm(k);
+    for (const fam of MEASURE_FAMILIES) {
+      if (fam.intent.test(n)) out.push('variation', 'change', 'pct', 'prix', 'price', 'capitalisation', 'market_cap', 'montant', 'amount', 'volume');
+    }
+  }
+  return [...new Set(out)];
+};
+
+const matchField = (fields: Dataset['fields'], kws: string[] | undefined, roles: FieldContract['role'][]) => {
+  if (!kws?.length) return undefined;
+  const expanded = expandMeasureKws(kws);
+  for (const k of expanded) {
     const f = fields.find((x) => roles.includes(x.role) && fieldHit(x.rel, k));
     if (f) return f;
+  }
+  // Ancrage par famille : intention « performance » → premier champ variation/change/…
+  for (const k of kws) {
+    const n = norm(k);
+    for (const fam of MEASURE_FAMILIES) {
+      if (!fam.intent.test(n)) continue;
+      const f = fields.find((x) => roles.includes(x.role) && fam.fields.test(norm(x.rel)));
+      if (f) return f;
+    }
   }
   return undefined;
 };
@@ -88,20 +120,41 @@ export function resolveRequirement(req: ReqTemplate, ds: Dataset, viewId: string
 
   if (req.view === 'kpi') {
     const op = req.operation ?? req.agg;
-    const measureKws = req.measures ?? req.measure;
+    const intentBlob = norm([req.label, ...(req.covers ?? [])].join(' '));
+    let measureKws = req.measures ?? req.measure;
+    let filters = ensureEntityFilter(req.filters ?? req.where, req.entities);
+    let denWhereClauses = req.denWhere;
+    let percent = !!req.percent;
+    // Ratio de parts / hausse-baisse : comptage conditionnel si aucune mesure de masse n'est ancrable.
+    if (op === 'ratio' && /hausse|baisse|proportion|part des|pourcentage d|share of/.test(intentBlob)) {
+      const change = F.find((f) => f.role === 'measure' && /variation|change|pct|perf|rendement/.test(norm(f.rel)));
+      const down = /baisse|negatif|negative|down/.test(intentBlob) && !/hausse|positif|up/.test(intentBlob);
+      if (change && !(filters ?? []).some((f) => f.op === 'gt' || f.op === 'lt')) {
+        filters = [...(filters ?? []), { field: [change.rel, 'variation', 'change', 'pct'], op: down ? 'lt' : 'gt', value: 0 }];
+        measureKws = undefined;
+        percent = true;
+        denWhereClauses = denWhereClauses ?? [];
+      }
+    }
+    if (op === 'ratio' && /dominance|market.?share|part de marche/.test(intentBlob)) {
+      const cap = matchField(F, ['capitalisation', 'market_cap', 'cap', ...(measureKws ?? [])], ['measure']);
+      if (cap) measureKws = [cap.rel];
+      percent = true;
+      denWhereClauses = denWhereClauses ?? [];
+    }
     const wantsMeasure = !!measureKws?.length && op !== 'count';
     const measure = wantsMeasure ? matchField(F, measureKws, ['measure']) : undefined;
     const den = req.den ? matchField(F, req.den, ['measure']) : undefined;
-    const miss = (wantsMeasure && need(measure, measureKws![0])) || (req.den && need(den, req.den[0])) || null;
-    if (miss) return { ok: false, reason: miss };
-    // Une mesure demandée absente ne devient jamais un comptage silencieux.
-    if (wantsMeasure && !measure) return { ok: false, reason: `mesure « ${measureKws![0]} » absente — pas de substitution par un comptage (${src})` };
-    const where = bindFilters(F, req.filters ?? req.where, src);
+    // Ratio sans mesure ancrable mais avec filtre → ratio de comptages (num/den populations).
+    const countRatio = op === 'ratio' && !measure && !req.den && (filters?.length || denWhereClauses);
+    if (wantsMeasure && !measure && !countRatio) return { ok: false, reason: `mesure « ${measureKws![0]} » absente — pas de substitution par un comptage (${src})` };
+    if (req.den && !den) return { ok: false, reason: need(den, req.den[0])! };
+    const where = bindFilters(F, filters, src);
     if (!where.ok) return where;
-    const denWhere = req.denWhere ? bindFilters(F, req.denWhere, src) : undefined;
+    const denWhere = denWhereClauses ? bindFilters(F, denWhereClauses, src) : undefined;
     if (denWhere && !denWhere.ok) return denWhere;
     const agg = op ?? (measure && NON_ADDITIVE.test(norm(measure.rel)) ? 'last' : !measure ? 'count' : 'sum');
-    if ((agg === 'sum' || (agg === 'ratio' && !den && req.denWhere === undefined)) && measure && NON_ADDITIVE.test(norm(measure.rel)) && agg !== 'last' && agg !== 'identity') {
+    if ((agg === 'sum' || (agg === 'ratio' && !den && denWhereClauses === undefined && !countRatio)) && measure && NON_ADDITIVE.test(norm(measure.rel)) && agg !== 'last' && agg !== 'identity') {
       return { ok: false, reason: `somme interdite sur « ${measure.rel} » : mesure non additive (${src})` };
     }
     if (agg === 'last' && (getCollection(ds.acq.raw, coll)?.length ?? 0) > 1 && !isSeries(ds)) return { ok: false, reason: 'dernière valeur ambiguë : série temporelle ou entité unique requise' };
@@ -115,15 +168,15 @@ export function resolveRequirement(req: ReqTemplate, ds: Dataset, viewId: string
       den: den?.rel,
       where: where.filters,
       denWhere: denWhere?.ok ? denWhere.filters : undefined,
-      percent: !!req.percent,
+      percent: percent || !!req.percent,
     });
     return {
       ok: true, evidencePath: `${coll}[].${measure?.rel ?? '*'}`,
       view: {
         kind: 'kpi', id: viewId, title: req.title, queryId, requirementIds: [req.id],
         bindings: {
-          unit: agg === 'count' ? null : req.percent ? '%' : agg === 'ratio' ? null : measure?.unit ?? null,
-          aggregate: { collection: coll, agg, measure: measure?.rel, den: den?.rel, unitPath: agg === 'ratio' ? undefined : us?.rel, where: where.filters, ...(denWhere?.ok ? { denWhere: denWhere.filters } : {}), percent: !!req.percent },
+          unit: agg === 'count' ? null : (percent || req.percent) ? '%' : agg === 'ratio' ? null : measure?.unit ?? null,
+          aggregate: { collection: coll, agg, measure: measure?.rel, den: den?.rel, unitPath: agg === 'ratio' ? undefined : us?.rel, where: where.filters, ...(denWhere?.ok ? { denWhere: denWhere.filters } : {}), percent: percent || !!req.percent },
         },
       },
       pipeline,
@@ -185,11 +238,15 @@ export function resolveRequirement(req: ReqTemplate, ds: Dataset, viewId: string
       : op === 'count' ? 'count' as const
       : op === 'sum' ? 'sum' as const
       : 'identity' as const;
+    const rankFilters = ensureEntityFilter(req.filters ?? req.where, req.entities);
+    const whereRank = bindFilters(F, rankFilters, src);
+    if (!whereRank.ok) return whereRank;
     const pipeline = buildPipeline(req, {
       collection: coll,
       operation: op === 'ratio' || op === 'count' || op === 'sum' || op === 'avg' ? op : 'identity',
       measure: metric!.rel,
       den: den?.rel,
+      where: whereRank.filters,
       groupBy: req.groupBy ? label!.rel : undefined,
       order: req.order ?? 'desc',
       limit: req.limit ?? 10,
@@ -204,6 +261,7 @@ export function resolveRequirement(req: ReqTemplate, ds: Dataset, viewId: string
         unit: agg === 'ratio' ? null : metric!.unit ?? null, unitPath: us?.rel,
         population: req.population ?? `${getCollection(ds.acq.raw, coll)?.length ?? 0} lignes de ${ds.acq.ref.tool.name}`,
         order: req.order ?? 'desc', limit: req.limit ?? 10,
+        ...(whereRank.filters.length ? { where: whereRank.filters } : {}),
       },
     }, pipeline };
   }

@@ -4,7 +4,7 @@ import { periodInterval } from './analytical.js';
 import { attachFusedSeries, prepareDatasetsForBinding } from './fusion.js';
 import { norm, type ReqTemplate } from './lexicon.js';
 import type { PlannedReq } from './plan.js';
-import { resolveRequirement, type Dataset } from './resolve.js';
+import { isSeries, resolveRequirement, type Dataset } from './resolve.js';
 
 /**
  * Lie un contrat déjà figé aux champs réellement lus.
@@ -145,8 +145,19 @@ function scoreDataset(req: ReqTemplate, ds: Dataset): number {
   const measureKws = [...(req.measures ?? []), ...(req.measure ?? [])].map(norm);
   const measureHits = ds.fields.filter((f) => f.role === 'measure' && measureKws.some((k) => k.length > 2 && norm(f.rel).includes(k)));
   score += measureHits.length * 3;
+  // Familles analytiques (performance → variation, etc.) : bonus si le dataset porte le motif.
+  if (measureKws.some((k) => /perf|hausse|baisse|variation|dominance|cap/.test(k))
+    && ds.fields.some((f) => f.role === 'measure' && /variation|change|pct|capitalisation|market_?cap/.test(norm(f.rel)))) {
+    score += 6;
+  }
   if (req.operation === 'count' || req.agg === 'count') score += ds.collection ? 1 : 0;
   for (const f of measureHits) if (f.unit) score += 1;
+
+  const view = req.visualization ?? req.view;
+  const seriesLike = !!isSeries(ds);
+  if ((view === 'ranking' || view === 'bars' || view === 'donut' || view === 'table') && !seriesLike) score += 10;
+  if ((view === 'line' || view === 'simulation') && seriesLike) score += 10;
+  if ((view === 'ranking' || view === 'bars') && seriesLike) score -= 8;
 
   const rows = ds.collection ? (getCollection(ds.acq.raw, ds.collection) ?? []) : [];
   if (req.entities?.length) score += 5;
