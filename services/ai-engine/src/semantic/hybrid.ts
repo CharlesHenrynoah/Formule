@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { llm } from '../llm.js';
 import type { CatalogServer } from '../discovery/catalog.js';
 import { AGGS, VIEW_KINDS, norm, type ClauseFilter, type ReqTemplate, type Understanding, type ViewKind } from './lexicon.js';
-import { capRequirements, freezeReqs, normalizePeriod } from './analytical.js';
+import { capRequirements, freezeReqs, resolvePeriodFields } from './analytical.js';
 import {
   exactFieldMatch, filterForbiddenDrops, LlmBudget, sealContract, separateNonAnalytical,
   structuredCoverageGaps,
@@ -271,7 +271,9 @@ Règles :
 8. covers[] sur chaque exigence = copie exacte d'une entrée de coverage analytique.
 9. Layout / refresh / design → constraints, pas requirements ni coverage.
 10. pipeline (optionnel) : plan d'opérateurs {source:{collection}, steps:[{op:FILTER|COUNT|SUM|AVG|RATIO|SORT|LIMIT|GROUP|JOIN|NORMALIZE,...}]}. Un classement = SORT puis LIMIT, jamais une SUM implicite. Un ratio de parts = FILTER + COUNT + RATIO. Indépendant de visualization.
-11. JSON uniquement. Tu n'exécutes rien. Omettre les propriétés facultatives non pertinentes ; ne pas émettre null, des objets fictifs ou des valeurs hors enum.`;
+11. period = UNIQUEMENT une plage historique de série (ex. « 30 jours » sur une courbe). Fenêtres de mesure (« 24 h », « 7 jours » sur variation/volume) → NE PAS mettre period ; décris-les dans label/measures. « actuel » / instantané → omets period.
+12. kind:note / reliability (pas d'invention, fraîcheur, complétude) → constraints.reliability, JAMAIS requirements.
+13. JSON uniquement. Tu n'exécutes rien. Omettre les propriétés facultatives non pertinentes ; ne pas émettre null, des objets fictifs ou des valeurs hors enum.`;
 
 // Schéma de communication concret : les champs facultatifs de cet exemple ne doivent
 // être émis que lorsqu'ils correspondent au prompt. Les exemples ne sont pas des données.
@@ -451,7 +453,7 @@ function aiReqToTpl(r: z.infer<typeof ReqSchema>, index: number, design?: string
   const measures = r.measures?.map(norm).filter((m) => m.length > 1).slice(0, 8);
   const entities = r.entities?.map((e) => e.trim()).filter((e) => e.length >= 2 && e.length <= 40 && e.split(/\s+/).length <= 3);
   const covers = r.covers?.map((c) => c.slice(0, 120));
-  const period = normalizePeriod(r.period) ?? r.period;
+  const { period, measureWindow } = resolvePeriodFields(view, r.period);
   return {
     id, label: r.label.slice(0, 120), mandatory: r.certainty !== 'hypothesis', tool: r.toolHints?.length ? r.toolHints.map(norm) : ['*'],
     title: r.label.slice(0, 80), view, visualization: view,
@@ -459,7 +461,7 @@ function aiReqToTpl(r: z.infer<typeof ReqSchema>, index: number, design?: string
     where: filters, filters,
     denWhere: agg === 'ratio' ? [] : undefined,
     percent: agg === 'ratio',
-    entities, population: r.population, period, grain: r.grain, unit: r.unit,
+    entities, population: r.population, period, measureWindow, grain: r.grain, unit: r.unit,
     transform: r.transform, limit: r.limit, order: r.order, section: r.section, design, covers,
     pipeline: r.pipeline as ReqTemplate['pipeline'],
     label_: view === 'ranking' || view === 'donut' || view === 'bars' || view === 'table' ? ['nom', 'name', 'libelle', 'categorie', 'symbol', 'id'] : undefined,
@@ -469,6 +471,7 @@ function aiReqToTpl(r: z.infer<typeof ReqSchema>, index: number, design?: string
       r.certainty === 'hypothesis' ? 'hypothèse' : null,
       entities?.length ? `entite:${entities.join(',')}` : null,
       r.population ? `pop:${r.population}` : null, period ? `periode:${period}` : null,
+      measureWindow ? `fenetre:${measureWindow}` : null,
       r.limit != null ? `limit:${r.limit}` : null,
       covers?.length ? `covers:${covers.join('|')}` : null,
     ].filter(Boolean).join(' · ').slice(0, 300),

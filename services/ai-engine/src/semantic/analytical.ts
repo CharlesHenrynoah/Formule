@@ -183,19 +183,50 @@ const MONTHS: Record<string, number> = { janvier: 0, fevrier: 1, mars: 2, avril:
 /**
  * Canonise une période LLM/prompt vers une forme connue de periodInterval.
  * Ex. « 30 derniers jours » → « 30 jours », « historique » → « 30 jours ».
+ * Instantané (« actuel », « now ») → undefined (pas une fenêtre historique).
  */
 export function normalizePeriod(period: string | undefined | null): string | undefined {
   if (!period) return undefined;
   const p = norm(period).replace(/\s+/g, ' ').trim();
   if (!p) return undefined;
+  if (/^(actuel|actuelle|now|live|instantane|instantanee|courant|courante|present|realtime|aujourdhui|current|spot)$/.test(p)) {
+    return undefined;
+  }
   const relative = durationOf(p);
   if (relative) return relative;
   if (/^(historique|history|past|recent)$/.test(p) || /\bhistorique\b/.test(p)) return '30 jours';
   if (/^\d{4}$/.test(p) || MONTHS[p] !== undefined) return p;
   if (/^(annee|mois|semaine|jour)$/.test(p)) return p;
-  if (/24\s*h/.test(p)) return '24 h';
+  if (/24\s*h/.test(p)) return '24 heures';
   // Conservé tel quel si déjà interprétable ; sinon laissé pour diagnostic explicite.
   return period.trim();
+}
+
+/**
+ * Sépare période historique (séries) vs fenêtre de mesure (variation_24h, volume 24h…).
+ * Sur kpi/ranking/bars/table, « 24 heures » n’est PAS un intervalle de timestamps à couvrir.
+ */
+export function resolvePeriodFields(
+  view: string,
+  period: string | undefined | null,
+  existingWindow?: string | null,
+): { period?: string; measureWindow?: string } {
+  const raw = period?.trim();
+  if (!raw) return existingWindow ? { measureWindow: existingWindow } : {};
+  if (/^(actuel|actuelle|now|live|instantane|instantanee|courant|courante|present|realtime|aujourdhui|current|spot)$/i.test(norm(raw))) {
+    return existingWindow ? { measureWindow: existingWindow } : {};
+  }
+  const canon = normalizePeriod(raw);
+  if (!canon) return existingWindow ? { measureWindow: existingWindow } : {};
+  const duration = /^\d{1,3}\s*(jours?|heures?)$/.test(norm(canon));
+  const seriesView = view === 'line' || view === 'simulation' || view === 'heatmap';
+  if (duration && !seriesView) {
+    return { measureWindow: existingWindow || canon };
+  }
+  return {
+    period: canon,
+    ...(existingWindow ? { measureWindow: existingWindow } : {}),
+  };
 }
 
 /** Intervalle temporel réel pour une période nommée — jamais une simple inclusion de chaîne ISO. */

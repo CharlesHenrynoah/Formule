@@ -94,17 +94,42 @@ export function eliminate(req: ReqTemplate, ds: Dataset): string | null {
 
   const time = ds.fields.find((f) => f.role === 'time');
   if (req.period) {
-    if (!time) return `période « ${req.period} » sans horodatage`;
-    const bounds = periodInterval(req.period);
-    if (!bounds) return `période « ${req.period} » non interprétable`;
-    const ts = rows.map((r) => parseTime(getPath(r, time.rel))).filter((t): t is number => t !== null);
-    if (!ts.length || ts.some((t) => t < bounds.start || t > bounds.end)) return `période « ${req.period} » hors intervalle des données`;
-    if ((req.view === 'line' || req.visualization === 'line') && /jours?|heures?/.test(req.period)) {
-      const sorted = [...new Set(ts)].sort((a,b) => a-b);
-      if (sorted.length < 2) return 'historique insuffisant : moins de deux observations';
-      const gaps = sorted.slice(1).map((v,i) => v - sorted[i]).sort((a,b) => a-b);
-      const tolerance = Math.min(86400_000, Math.max(3600_000, (gaps[Math.floor(gaps.length / 2)] ?? 0) * 2));
-      if (sorted[0] > bounds.start + tolerance || sorted[sorted.length - 1] < bounds.end - tolerance) return `couverture temporelle insuffisante : ${req.period}`;
+    const pNorm = norm(req.period).replace(/\s+/g, ' ');
+    // Instantané déjà scellé (« actuel ») : aucune contrainte d'historique.
+    if (/^(actuel|actuelle|now|live|instantane|instantanee|courant|courante|present|realtime|aujourdhui|current|spot)$/.test(pNorm)) {
+      // ignore
+    } else {
+    const seriesLike = !!isSeries(ds);
+    const durationLike = /^\d{1,3}\s*(jours?|heures?)$/i.test(pNorm) || /24\s*h/.test(pNorm);
+    // Instantané / liste : « 24 h » décrit une fenêtre de mesure (variation_24h), pas l'historique des lignes.
+    if (durationLike && !seriesLike) {
+      // OK si un champ porte la fenêtre, ou toute mesure de variation/volume (fenêtre déjà dans le schema MCP).
+      const win = norm(`${req.period} ${req.measureWindow ?? ''}`);
+      const hasWindowField = ds.fields.some((f) => {
+        const rel = norm(f.rel);
+        if (/24|1d/.test(win) && /24|1d|jour|day|h\b|hour/.test(rel)) return true;
+        if (/7/.test(win) && /7d|7j|7_/.test(rel)) return true;
+        return /variation|change|volume|perf/.test(rel);
+      });
+      if (!hasWindowField && req.measureWindow) {
+        return `fenêtre « ${req.measureWindow} » absente des champs lus`;
+      }
+    } else {
+      if (!time) return `période « ${req.period} » sans horodatage`;
+      const bounds = periodInterval(req.period);
+      if (!bounds) return `période « ${req.period} » non interprétable`;
+      const ts = rows.map((r) => parseTime(getPath(r, time.rel))).filter((t): t is number => t !== null);
+      if (!ts.length || ts.some((t) => t < bounds.start || t > bounds.end)) return `période « ${req.period} » hors intervalle des données`;
+      if ((req.view === 'line' || req.visualization === 'line') && /jours?|heures?/.test(req.period)) {
+        const sorted = [...new Set(ts)].sort((a, b) => a - b);
+        if (sorted.length < 2) return 'historique insuffisant : moins de deux observations';
+        const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).sort((a, b) => a - b);
+        const tolerance = Math.min(86400_000, Math.max(3600_000, (gaps[Math.floor(gaps.length / 2)] ?? 0) * 2));
+        if (sorted[0] > bounds.start + tolerance || sorted[sorted.length - 1] < bounds.end - tolerance) {
+          return `couverture temporelle insuffisante : ${req.period}`;
+        }
+      }
+    }
     }
   }
 

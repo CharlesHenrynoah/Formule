@@ -226,7 +226,16 @@ export function separateNonAnalytical(reqs: ReqTemplate[], constraints: Contract
   const movedTech: string[] = [];
   for (const r of reqs) {
     const text = `${r.label} ${r.title} ${r.acceptance ?? ''}`;
-    if (r.view === 'note') { kept.push(r); continue; }
+    // Notes « pas d'invention / complétude / fraîcheur » = reliability, pas des cartes UI.
+    if (r.view === 'note') {
+      const noteKind = classifyCoveragePoint(text);
+      if (noteKind === 'reliability') { movedTech.push(r.label); continue; }
+      if (noteKind === 'meta') { movedGlobal.push(r.label); continue; }
+      if (noteKind === 'design') { movedDesign.push(r.label); continue; }
+      if (noteKind === 'interaction') { movedInteractions.push(r.label); continue; }
+      kept.push(r);
+      continue;
+    }
     const kind = classifyCoveragePoint(text);
     if (kind === 'meta') { movedGlobal.push(r.label); continue; }
     if (kind === 'design') { movedDesign.push(r.label); continue; }
