@@ -151,7 +151,7 @@ export function sealContract(
       if (!mergedConstraints.reliability.some((x) => norm(x) === norm(c))) mergedConstraints.reliability.push(c);
       continue;
     }
-    analyticalCoverage.push(c);
+    analyticalCoverage.push(c.slice(0, 120));
   }
 
   // Relie les points analytiques orphelins aux exigences (covers[]) par signaux structurés.
@@ -176,12 +176,14 @@ export function sealContract(
 /** Attache un point de coverage sans covers[] à l'exigence structurée correspondante. */
 function attachOrphanCoverage(reqs: ReqTemplate[], coverage: string[]): ReqTemplate[] {
   return reqs.map((r) => {
-    const existing = new Set((r.covers ?? []).map(norm));
+    const clipped = (r.covers ?? []).map((c) => c.slice(0, 120)).slice(0, 12);
+    const existing = new Set(clipped.map(norm));
     const view = r.visualization ?? r.view;
     const ents = (r.entities ?? []).map(norm).filter(Boolean);
     const added: string[] = [];
     for (const c of coverage) {
-      const n = norm(c);
+      const clippedC = c.slice(0, 120);
+      const n = norm(clippedC);
       if (existing.has(n) || norm(r.label) === n || norm(r.title) === n) continue;
       const viewHit =
         (view === 'table' && /tableau|table\b/.test(n))
@@ -195,12 +197,13 @@ function attachOrphanCoverage(reqs: ReqTemplate[], coverage: string[]): ReqTempl
         // KPI sans entité : OK si viewHit.
         if ((r.entities?.length ?? 0) >= 2) continue;
       }
-      // coverage peut aller jusqu'à 160 ; Requirement.covers ≤ 120 — tronquer ici sinon AppSpec crash en CONTRACT.
-      added.push(c.slice(0, 120));
+      // Requirement.covers ≤ 120 — toujours tronquer (LLM / orphelins), sinon AppSpec crash en CONTRACT.
+      added.push(clippedC);
       existing.add(n);
     }
-    if (!added.length) return r;
-    return { ...r, covers: [...(r.covers ?? []), ...added].map((x) => x.slice(0, 120)).slice(0, 12) };
+    const covers = [...clipped, ...added].slice(0, 12);
+    if (covers.length === (r.covers?.length ?? 0) && covers.every((c, i) => c === r.covers![i])) return r;
+    return { ...r, covers };
   });
 }
 
