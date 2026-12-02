@@ -172,6 +172,46 @@ describe('consolidation · planAcquisitions hors docs', () => {
     );
     expect(planned.every((p) => p.ref.tool.name !== 'search_docs')).toBe(true);
   });
+
+  it('groupe mixte : snapshot et série → deux lectures (liste + historique), inter-MCP', async () => {
+    const execute = {
+      name: 'execute', description: 'Runs JavaScript code to interact with the API. Example ids bitcoin.',
+      permission: 'read' as const, hint: '',
+      inputSchema: { properties: { code: { type: 'string' }, intent: { type: 'string' } }, required: ['code'] },
+    };
+    const catalog: CatalogServer[] = [{
+      serverId: 'coingecko', name: 'CoinGecko', demo: false, status: 'connected',
+      tools: [execute], resources: [], prompts: [],
+    }];
+    const prompt = 'Dashboard Top 30. Classement performances. Courbe historique bitcoin 30 jours. Graphique.';
+    const { planned } = await planAcquisitions(
+      [
+        req({ id: 'rank', label: 'Classement performances Top 30', view: 'ranking', visualization: 'ranking', measures: ['variation'], population: 'top 30', tool: ['execute'] }),
+        req({ id: 'line', label: 'Courbe historique bitcoin', view: 'line', visualization: 'line', entities: ['bitcoin'], measures: ['prix'], period: '30 jours', tool: ['execute'] }),
+      ],
+      catalog,
+      prompt,
+      [],
+      new Set(),
+      {
+        groups: [{
+          id: 'g1',
+          purpose: 'Marchés + courbe historique 30 jours graphique pour le dashboard Top 30',
+          forRequirementIds: ['rank', 'line'],
+          toolHints: ['execute'],
+          dataNotDocs: true,
+        }],
+      },
+    );
+    expect(planned.length).toBeGreaterThanOrEqual(2);
+    const codes = planned.map((p) => String(p.args.code ?? ''));
+    expect(codes.some((c) => c.includes('coins.markets'))).toBe(true);
+    expect(codes.some((c) => c.includes('marketChart'))).toBe(true);
+    const rankAcq = planned.find((p) => p.forReqIds.includes('rank'));
+    const lineAcq = planned.find((p) => p.forReqIds.includes('line'));
+    expect(String(rankAcq?.args.code ?? '')).toContain('coins.markets');
+    expect(String(lineAcq?.args.code ?? '')).toContain('marketChart');
+  });
 });
 
 describe('consolidation · chrome UI hors gaps d’acquisition', () => {
@@ -202,6 +242,29 @@ describe('consolidation · chrome UI hors gaps d’acquisition', () => {
     expect(sealed.constraints.global.length + sealed.constraints.design.length + sealed.constraints.interactions.length).toBeGreaterThan(0);
     const gaps = structuredCoverageGaps(sealed.coverage, sealed.reqs, sealed.constraints);
     expect(gaps.filter((g) => /intitul|bouton|en haut/i.test(g))).toEqual([]);
+  });
+
+  it('assemble les vues graphiques dès qu’elles sont covered (ranking/bars/donut/line)', () => {
+    const ranking = req({ id: 'r', label: 'Classement', view: 'ranking', visualization: 'ranking', measures: ['variation'] });
+    const bars = req({ id: 'b', label: 'Barres', view: 'bars', visualization: 'bars', measures: ['volume'] });
+    const donut = req({ id: 'd', label: 'Parts', view: 'donut', visualization: 'donut', measures: ['cap'] });
+    const line = req({ id: 'l', label: 'Courbe', view: 'line', visualization: 'line', measures: ['prix'] });
+    const planned = [
+      { tpl: ranking, status: 'covered' as const, queryId: 'q1', view: { kind: 'ranking' as const, id: 'v_r', title: 'Classement', queryId: 'q1', requirementIds: ['r'], bindings: { collection: 'cryptos', label: 'nom', metric: 'variation', agg: 'identity' as const, unit: '%', population: 'top 30', order: 'desc' as const, limit: 5 } } },
+      { tpl: bars, status: 'covered' as const, queryId: 'q1', view: { kind: 'bars' as const, id: 'v_b', title: 'Barres', queryId: 'q1', requirementIds: ['b'], bindings: { collection: 'cryptos', label: 'nom', metric: 'volume', agg: 'identity' as const, unit: null, limit: 8 } } },
+      { tpl: donut, status: 'covered' as const, queryId: 'q1', view: { kind: 'donut' as const, id: 'v_d', title: 'Parts', queryId: 'q1', requirementIds: ['d'], bindings: { collection: 'cryptos', label: 'nom', metric: 'cap', agg: 'sum' as const, unit: null, limit: 8 } } },
+      { tpl: line, status: 'covered' as const, queryId: 'q2', view: { kind: 'line' as const, id: 'v_l', title: 'Courbe', queryId: 'q2', requirementIds: ['l'], bindings: { collection: 'points', t: 'horodatage', series: [{ path: 'prix', label: 'prix', unit: null }], normalize: 'none' as const } } },
+    ];
+    const ds1 = datasetOf(fakeAcq('q1', { cryptos: [{ nom: 'A', variation: 1, volume: 2, cap: 3 }] }, {}, 'markets'));
+    const ds2 = datasetOf(fakeAcq('q2', { points: [{ horodatage: '2024-01-01', prix: 1 }] }, {}, 'history'));
+    const spec = assembleSpec({
+      u: { title: 'T', mission: 'M', reqs: [ranking, bars, donut, line], commands: [], simulation: false, generic: false },
+      planned, datasets: new Map([['q1', ds1], ['q2', ds2]]), actions: [], demo: true, prompt: 'x', pointsLocked: true,
+    });
+    const kinds = spec.views.map((v) => v.kind).sort();
+    expect(kinds).toEqual(['bars', 'donut', 'line', 'ranking']);
+    const parsed = AppSpecSchema.safeParse(spec);
+    expect(parsed.success).toBe(true);
   });
 
   it('tronque covers >120 pour ne pas faire échouer AppSpec en CONTRACT', () => {

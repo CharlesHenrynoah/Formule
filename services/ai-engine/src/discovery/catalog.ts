@@ -2,7 +2,7 @@ import { call } from '@formule/service-kit';
 import type { AcquisitionEnvelope } from '@formule/contracts';
 import { getPath } from '@formule/contracts';
 import { norm } from '../semantic/lexicon.js';
-import { codeTemplatesFor, matchCodeTemplate } from './code-adapters.js';
+import { codeTemplatesFor, matchCodeTemplate, type MatchCodeOpts } from './code-adapters.js';
 import { synthesizeFromSchema, validate } from './args-synth.js';
 import { llm } from '../llm.js';
 import { fenceUntrusted } from '@formule/contracts';
@@ -95,11 +95,11 @@ const PATH_ARG = /path|file|fichier|chemin/i;
  * Arguments obligatoires : pris dans la demande (nom de fichier, valeur d'énumération citée, texte entre guillemets,
  * nombres) ou découverts par un outil de lecture du même serveur. Jamais inventés.
  */
-export async function resolveArgs(ref: ToolRef, prompt: string, catalog: CatalogServer[]): Promise<{ args: Record<string, unknown>; missing: string[] }> {
+export async function resolveArgs(ref: ToolRef, prompt: string, catalog: CatalogServer[], opts?: MatchCodeOpts): Promise<{ args: Record<string, unknown>; missing: string[] }> {
   // serveur « code mode » : uniquement un gabarit relu, jamais du code écrit par le modèle
   const ct = codeTemplatesFor(ref.serverName, ref.tool, catalog);
   if (ct) {
-    const m = matchCodeTemplate(ct, prompt);
+    const m = matchCodeTemplate(ct, prompt, opts);
     return m ? { args: m.args, missing: [] } : { args: {}, missing: [`${ct.argument} (aucun gabarit relu ne correspond à la demande)`] };
   }
   if ((ref.tool.inputSchema?.required ?? []).some((r) => /^(code|script|source|program)$/i.test(r))) return { args: {}, missing: ['code (Formule n’envoie pas de code écrit par le modèle ; ajoute un pack de gabarits relus)'] };

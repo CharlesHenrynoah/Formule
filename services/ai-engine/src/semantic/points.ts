@@ -180,9 +180,10 @@ function scoreDataset(req: ReqTemplate, ds: Dataset): number {
 
   const view = req.visualization ?? req.view;
   const seriesLike = !!isSeries(ds);
-  if ((view === 'ranking' || view === 'bars' || view === 'donut' || view === 'table') && !seriesLike) score += 10;
-  if ((view === 'line' || view === 'simulation') && seriesLike) score += 10;
-  if ((view === 'ranking' || view === 'bars') && seriesLike) score -= 8;
+  // Préférence forme : listes pour vues non-temporelles (tous MCP), séries pour line/simulation.
+  if ((view === 'ranking' || view === 'bars' || view === 'donut' || view === 'table' || view === 'histogram' || view === 'kpi') && !seriesLike) score += 10;
+  if ((view === 'line' || view === 'simulation' || view === 'heatmap') && seriesLike) score += 10;
+  if ((view === 'ranking' || view === 'bars' || view === 'donut' || view === 'table' || view === 'kpi') && seriesLike) score -= 8;
 
   const rows = ds.collection ? (getCollection(ds.acq.raw, ds.collection) ?? []) : [];
   if (req.entities?.length) score += 5;

@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PackSchema } from '../src/packs.js';
-import { matchCodeTemplate } from '../src/discovery/code-adapters.js';
+import { inferDataShape, matchCodeTemplate } from '../src/discovery/code-adapters.js';
 import { namedServerIds, packReads, resolveArgs, type CatalogServer } from '../src/discovery/catalog.js';
 
 const ct = PackSchema.parse(JSON.parse(readFileSync(new URL('../../../packs/coingecko.json', import.meta.url), 'utf8'))).codeTemplates!;
+
+const DASH = 'Dashboard Top 30 cryptos. Capitalisation cumulée. Classement des performances. Courbe BTC ETH SOL sur 30 jours. Graphique répartition.';
 
 describe('gabarits de code relus fournis par un pack (le cœur ne connaît aucun fournisseur)', () => {
   it('marchés : top N, devise validée', () => {
@@ -28,6 +30,32 @@ describe('gabarits de code relus fournis par un pack (le cœur ne connaît aucun
     expect(m.template).toBe('marchés');
     expect(m.params.vs).toBe('eur');
     expect(String(m.args.code)).not.toContain('ids:');
+  });
+  it('forme snapshot force la liste même si le prompt cite courbe/jours/graphique', () => {
+    expect(inferDataShape(DASH, 'ranking')).toBe('snapshot');
+    expect(inferDataShape(DASH, 'bars')).toBe('snapshot');
+    expect(inferDataShape(DASH, 'kpi')).toBe('snapshot');
+    expect(inferDataShape(DASH, 'line')).toBe('series');
+    const snap = matchCodeTemplate(ct, DASH, { shape: 'snapshot' })!;
+    expect(snap.template).toBe('marchés');
+    expect(String(snap.args.code)).toContain('coins.markets');
+  });
+  it('forme series préfère le gabarit conditionnel quand une seule entité', () => {
+    const m = matchCodeTemplate(ct, 'Courbe historique bitcoin 30 jours graphique', { shape: 'series' })!;
+    expect(m.template).toBe('historique');
+  });
+  it('resolveArgs propage la forme (inter-MCP, sans special-case fournisseur)', async () => {
+    const execute = { name: 'execute', description: 'Runs JavaScript code', permission: 'read' as const, hint: '', inputSchema: { properties: { code: { type: 'string' }, intent: { type: 'string' } }, required: ['code'] } };
+    const catalog: CatalogServer[] = [
+      { serverId: 'coingecko', name: 'CoinGecko', demo: false, status: 'connected', tools: [execute], resources: [], prompts: [] },
+    ];
+    const ref = { serverId: 'coingecko', serverName: 'CoinGecko', demo: false, tool: execute };
+    const snap = await resolveArgs(ref, DASH, catalog, { shape: 'snapshot' });
+    expect(snap.missing).toEqual([]);
+    expect(String(snap.args.code)).toContain('coins.markets');
+    const series = await resolveArgs(ref, 'Historique du bitcoin sur 30 jours', catalog, { shape: 'series' });
+    expect(series.missing).toEqual([]);
+    expect(String(series.args.code)).toContain('marketChart');
   });
   it('un MCP nommé en mode code n’est pas confondu avec la démo', async () => {
     const execute = { name: 'execute', description: 'Runs JavaScript code to interact with the API. Example ids bitcoin.', permission: 'read' as const, hint: '', inputSchema: { properties: { code: { type: 'string' }, intent: { type: 'string' } }, required: ['code'] } };

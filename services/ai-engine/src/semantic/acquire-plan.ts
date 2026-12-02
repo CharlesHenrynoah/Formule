@@ -1,4 +1,5 @@
 import { canonicalJson } from '@formule/contracts';
+import { inferDataShape, type DataShape } from '../discovery/code-adapters.js';
 import { packReads, rankTools, resolveArgs, type CatalogServer, type ToolRef } from '../discovery/catalog.js';
 import { validate } from '../discovery/args-synth.js';
 import { norm, type ReqTemplate } from './lexicon.js';
@@ -16,6 +17,13 @@ export type AcquisitionHints = {
 };
 
 const isDocs = (name: string) => /search_docs|documentation|readme|^docs?$/i.test(name);
+
+/** Forme de lecture attendue pour une exigence — inter-MCP, pilotée par la vue. */
+export function reqDataShape(req: ReqTemplate): DataShape {
+  const view = String(req.visualization ?? req.view ?? '');
+  const blob = [req.label, req.population, req.period, req.measureWindow, ...(req.entities ?? []), ...(req.measures ?? req.measure ?? [])].filter(Boolean).join(' ');
+  return inferDataShape(blob, view);
+}
 
 /**
  * Planifie les lectures MCP (dimension « source » uniquement).
@@ -80,10 +88,10 @@ export async function planAcquisitions(
     return true;
   };
 
-  const tryResolve = async (ref: ToolRef, local: string, seed: Record<string, unknown>) => {
+  const tryResolve = async (ref: ToolRef, local: string, seed: Record<string, unknown>, shape?: DataShape) => {
     const props = ref.tool.inputSchema?.properties ?? {};
     const { args: resolved, missing } = Object.keys(props).length
-      ? await resolveArgs(ref, local || prompt, catalog)
+      ? await resolveArgs(ref, local || prompt, catalog, shape ? { shape } : undefined)
       : { args: {} as Record<string, unknown>, missing: [] as string[] };
     const args = { ...resolved };
     for (const [k, v] of Object.entries(seed)) {
@@ -97,51 +105,76 @@ export async function planAcquisitions(
   };
 
   // 1) Groupes d'acquisition IA — plus larges d'abord pour mutualiser les lectures.
+  // Partition par forme (série vs liste) : un même groupe ne doit pas forcer un historique
+  // sur des ranking/bars/kpi parce que le purpose cite « courbe » ou « 30 jours ».
   const groups = [...(hints.groups ?? [])].sort((a, b) => b.forRequirementIds.length - a.forRequirementIds.length);
   for (const g of groups) {
     const reqIds = g.forRequirementIds.filter((id) => reqs.some((r) => r.id === id && r.view !== 'note'));
     if (!reqIds.length) continue;
-    const sample = reqs.find((r) => r.id === reqIds[0])!;
-    const local = [g.purpose, g.entity, sample.label, sample.population, sample.period, global].filter(Boolean).join('\n');
+    const byShape = new Map<DataShape, string[]>();
+    for (const id of reqIds) {
+      const r = reqs.find((x) => x.id === id)!;
+      const sh = reqDataShape(r);
+      const list = byShape.get(sh) ?? [];
+      list.push(id);
+      byShape.set(sh, list);
+    }
     const hintNames = (g.toolHints ?? []).map(norm);
     const groupAllowsDocs = allowDocs && g.dataNotDocs === false;
-    const hinted = hintNames.length
-      ? catalog.flatMap((s) => s.tools
-        .filter((t) => t.permission === 'read' && hintNames.some((h) => norm(t.name) === h || norm(t.name).includes(h) || h.includes(norm(t.name))))
-        .filter((t) => groupAllowsDocs || !isDocs(t.name))
-        .map((tool) => ({ serverId: s.serverId, serverName: s.name, demo: s.demo, tool })))
-      : [];
-    const ranked = [
-      ...hinted,
-      ...rankTools(catalog, local || prompt, fileIds).filter((r) => groupAllowsDocs || !isDocs(r.tool.name)),
-      ...packed.filter((r) => groupAllowsDocs || !isDocs(r.tool.name)),
-    ];
     const seed = { ...(g.argHints ?? {}) };
     if (g.entity) {
       for (const [k, v] of Object.entries(seed)) {
         if (typeof v === 'string') seed[k] = v.replace(/\$entity|\{entity\}/gi, g.entity);
       }
     }
-    let ok = false;
-    const tried = new Set<string>();
-    for (const ref of ranked) {
-      const id = `${ref.serverId}__${ref.tool.name}`;
-      if (tried.has(id) || ref.tool.permission !== 'read') continue;
-      tried.add(id);
-      const { args, missing } = await tryResolve(ref, local, seed);
-      if (missing.length) {
-        if (unresolved.length < 6) unresolved.push(`${g.id} · ${ref.serverName} · ${ref.tool.name} : ${missing.join(', ')}`);
-        continue;
+    let anyShapeOk = false;
+    for (const [shape, ids] of byShape) {
+      const sample = reqs.find((r) => r.id === ids[0])!;
+      // Local centré sur les exigences de cette forme — pas le purpose global s'il mélange courbe + top.
+      const local = [
+        shape === 'snapshot' ? undefined : g.purpose,
+        g.entity,
+        ...ids.map((id) => {
+          const r = reqs.find((x) => x.id === id)!;
+          return [r.label, r.population, r.period, r.measureWindow].filter(Boolean).join(' ');
+        }),
+        sample.label,
+        global,
+      ].filter(Boolean).join('\n');
+      const hinted = hintNames.length
+        ? catalog.flatMap((s) => s.tools
+          .filter((t) => t.permission === 'read' && hintNames.some((h) => norm(t.name) === h || norm(t.name).includes(h) || h.includes(norm(t.name))))
+          .filter((t) => groupAllowsDocs || !isDocs(t.name))
+          .map((tool) => ({ serverId: s.serverId, serverName: s.name, demo: s.demo, tool })))
+        : [];
+      const ranked = [
+        ...hinted,
+        ...rankTools(catalog, local || prompt, fileIds).filter((r) => groupAllowsDocs || !isDocs(r.tool.name)),
+        ...packed.filter((r) => groupAllowsDocs || !isDocs(r.tool.name)),
+      ];
+      let ok = false;
+      const tried = new Set<string>();
+      for (const ref of ranked) {
+        const id = `${ref.serverId}__${ref.tool.name}`;
+        if (tried.has(id) || ref.tool.permission !== 'read') continue;
+        tried.add(id);
+        const { args, missing } = await tryResolve(ref, local, seed, shape);
+        if (missing.length) {
+          if (unresolved.length < 6) unresolved.push(`${g.id}/${shape} · ${ref.serverName} · ${ref.tool.name} : ${missing.join(', ')}`);
+          continue;
+        }
+        if (add(ref, args, ids)) { ok = true; anyShapeOk = true; break; }
       }
-      if (add(ref, args, reqIds)) { ok = true; break; }
+      if (!ok && unresolved.length < 8) unresolved.push(`${g.id}/${shape} : aucune lecture compatible`);
     }
-    if (!ok && unresolved.length < 8) unresolved.push(`${g.id} : aucune lecture compatible pour le groupe`);
+    if (!anyShapeOk && unresolved.length < 8) unresolved.push(`${g.id} : aucune lecture compatible pour le groupe`);
   }
 
   // 2) Exigences non couvertes par un groupe.
   for (const req of reqs) {
     if (req.view === 'note' || covered.has(req.id)) continue;
     // Toutes les exigences du contrat restent planifiées (pipeline inclus), même si la lecture échouera plus tard → status unavailable.
+    const shape = reqDataShape(req);
     const ops = (req.pipeline?.steps ?? []).map((s) => s.op).join(' ');
     const text = [req.label, req.population, req.period, ...(req.entities ?? []), ...(req.measures ?? req.measure ?? []), ops].filter(Boolean).join(' ');
     const scopeText = (req.operation ?? req.agg) === 'ratio' && req.scopeSize != null
@@ -177,7 +210,7 @@ export async function planAcquisitions(
         const id = `${ref.serverId}__${ref.tool.name}`;
         if (tried.has(id) || ref.tool.permission !== 'read') continue;
         tried.add(id);
-        const { args, missing } = await tryResolve(ref, [local, entity].filter(Boolean).join('\n'), seed);
+        const { args, missing } = await tryResolve(ref, [local, entity].filter(Boolean).join('\n'), seed, shape);
         if (missing.length) {
           if (unresolved.length < 6) unresolved.push(`${req.id} · ${ref.serverName} · ${ref.tool.name} : ${missing.join(', ')}`);
           continue;
