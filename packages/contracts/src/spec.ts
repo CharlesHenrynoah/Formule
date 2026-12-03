@@ -204,6 +204,10 @@ export const MicroAgentSchema = z.object({
   purpose: z.string().max(240),
   variables: z.array(AgentVariableSchema).max(8),
   decide: z.string().min(12).max(4000).optional(),
+  /** Fonction générée : plus le nombre est bas, meilleure est l'option. Aucun métier n'est inscrit ici. */
+  assess: z.string().min(12).max(4000).optional(),
+  /** Fenêtre de perception. Plafonnée par la sécurité, annoncée à la décision. */
+  window: z.number().int().min(1).max(500).default(200),
   ticks: z.number().int().min(0).max(4).default(3),
 });
 

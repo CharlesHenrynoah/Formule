@@ -167,6 +167,7 @@ function microAgent(u: Understanding, planned: PlannedReq[], views: ViewSpec[]) 
     purpose: u.mission.slice(0, 240),
     variables,
     ...(decide ? { decide } : {}),
+    window: 200,
     ticks: 3 as const,
   };
 }

@@ -3,6 +3,7 @@
  * Ici elle observe l'état, décide, et écrit la mémoire, sans nouveau prompt
  * et sans accès réseau. Le nombre de pas est borné.
  */
+import { chooseOption, type Choice } from './agent-body.js';
 import { runPure } from './sandbox.js';
 
 export interface AgentVariable {
@@ -18,10 +19,14 @@ export interface AgentVariable {
 export interface AgentLoopInput {
   decide: string;
   rows: unknown[];
+  total?: number;
+  truncated?: boolean;
   variables: Record<string, number>;
   memory: string[];
   bounds: AgentVariable[];
   ticks: number;
+  /** Potentiel généré. Plus il est bas, meilleure est l'option. */
+  assess?: string;
   /** Pression du champ global. S'il est positif, le micro-agent cède après un pas. */
   globalPull?: number;
 }
@@ -73,7 +78,22 @@ export function runAgentLoop(input: AgentLoopInput): AgentLoopResult {
   for (let i = 0; i < ticks; i++) {
     let out: unknown;
     try {
-      out = runPure(input.decide, { rows: input.rows, variables, memory });
+      out = runPure(input.decide, { rows: input.rows, total: input.total ?? input.rows.length, truncated: !!input.truncated, variables, memory });
+      if (out && typeof out === 'object' && Array.isArray((out as { options?: unknown }).options)) {
+        const options = ((out as { options: unknown[] }).options).slice(0, 6).flatMap((item) => {
+          const turn = readTurn(item, variables, input.bounds);
+          return turn ? [turn as Choice] : [];
+        });
+        const assess = input.assess
+          ? (next: Record<string, number>) => {
+            try {
+              const n = Number(runPure(input.assess!, { variables: next, rows: input.rows }));
+              return Number.isFinite(n) ? n : 1;
+            } catch { return 1; }
+          }
+          : undefined;
+        out = chooseOption(variables, options, assess);
+      }
     } catch {
       return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'refused' };
     }

@@ -4,6 +4,7 @@ import { mcp, notify, onMeta, onRefresh, onViewCommand, prepareAction, type Meta
 import { fmtTime } from './format';
 import { KpiView, LineView, NoteView, RankingView, SimulationView, TableView } from './views';
 import { AgentBody } from './agent';
+import { AgentStore } from './agent-store';
 import { BarsView, DonutView, HeatmapView, HistogramView, ScatterView } from './shapes';
 import { applyPalette, seedOf } from './palette';
 
@@ -134,7 +135,10 @@ export function App({ spec: embedded, data }: { spec: AppSpec; data: AppDataBund
     return <Boundary key={v.id} id={v.id}>{body}</Boundary>;
   };
 
+  const uncovered = spec.requirements.filter((r) => r.mandatory && r.status !== 'covered').length;
+  const stale = Object.values(qs).filter((q) => q.status === 'stale' || q.status === 'error').length;
   return (
+    <AgentStore spec={spec}>
     <main className={`min-h-full p-5 ${spec.style.density === 'compact' ? 'space-y-3' : 'space-y-5'}`}>
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
@@ -153,7 +157,7 @@ export function App({ spec: embedded, data }: { spec: AppSpec; data: AppDataBund
         </div>
       </header>
 
-      <AgentBody spec={spec} rows={Object.values(qs).flatMap((q) => Array.isArray(q.raw) ? q.raw : q.raw == null ? [] : [q.raw])} />
+      <AgentBody spec={spec} rows={Object.values(qs).flatMap((q) => Array.isArray(q.raw) ? q.raw : q.raw == null ? [] : [q.raw])} uncovered={uncovered} requirements={total} stale={stale} />
 
       {!cert.certified && spec.requirements.some((r) => r.mandatory && r.status !== 'covered') && (
         <div role="status" className="rounded-xl border border-dashed border-line bg-card px-4 py-2 text-sm">
@@ -194,6 +198,7 @@ export function App({ spec: embedded, data }: { spec: AppSpec; data: AppDataBund
 
       {spec.actions.length > 0 && !focus && <Actions spec={spec} certified={cert.certified} />}
     </main>
+    </AgentStore>
   );
 }
 

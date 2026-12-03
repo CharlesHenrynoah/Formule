@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from 'recharts';
 import { notify } from './bridge';
+import { useAgentStore } from './agent-store';
 import {
   aggregate, classifyGenerated, filterRows, getCollection, getPath, rank, runPure, toSeries, toBase100, detectGaps, simulateLinear, SERIES_COLORS, classifyValue,
   type ViewSpec, type Point,
@@ -281,7 +282,14 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
   const b = view.bindings;
   const defaults = useMemo(() => ({ dispersion_pct: 2, ...Object.fromEntries(view.model.params.map((p) => [p.id, p.default])) }), [view.model.params]);
   const params = useMemo(() => (view.model.params.some((p) => p.id === 'dispersion_pct') ? view.model.params : [...view.model.params, { id: 'dispersion_pct', label: 'Fourchette ±', min: 0, max: 10, step: 0.5, default: 2, unit: '%' }]), [view.model.params]);
+  const shared = useAgentStore();
   const [p, setP] = useState<Record<string, number>>(defaults);
+  const liveP = useMemo(() => {
+    if (!shared) return p;
+    const next = { ...p };
+    for (const param of params) if (typeof shared.variables[param.id] === 'number') next[param.id] = shared.variables[param.id];
+    return next;
+  }, [p, params, shared]);
   const [win, setWin] = useState(60);
   const [presets, setPresets] = useState<{ name: string; values: Record<string, number> }[]>(() => {
     try { return JSON.parse(localStorage.getItem(`presets:${view.id}`) ?? '[]'); } catch { return []; }
@@ -308,12 +316,12 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
         return null;
       };
       try {
-        const h = p.horizon ?? 7;
-        const v = p.variation_pct ?? 0;
-        const d = p.dispersion_pct ?? 0;
-        const central = run(p);
-        const low = run({ ...p, variation_pct: v - d, horizon: h });
-        const high = run({ ...p, variation_pct: v + d, horizon: h });
+        const h = liveP.horizon ?? 7;
+        const v = liveP.variation_pct ?? 0;
+        const d = liveP.dispersion_pct ?? 0;
+        const central = run(liveP);
+        const low = run({ ...liveP, variation_pct: v - d, horizon: h });
+        const high = run({ ...liveP, variation_pct: v + d, horizon: h });
         if (!central || !low || !high) return null;
         const pack = (scenario: { t: number; v: number | null }[]) => ({
           base, scenario, assumptions: ['fonction générée recalculée avec les paramètres courants'],
@@ -322,9 +330,9 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
         return { central: pack(central), low: pack(low), high: pack(high) };
       } catch { return null; }
     }
-    const h = p.horizon ?? 7, v = p.variation_pct ?? 0, d = p.dispersion_pct ?? 0;
+    const h = liveP.horizon ?? 7, v = liveP.variation_pct ?? 0, d = liveP.dispersion_pct ?? 0;
     return { central: simulateLinear(base, { variation_pct: v, horizon: h }), low: simulateLinear(base, { variation_pct: v - d, horizon: h }), high: simulateLinear(base, { variation_pct: v + d, horizon: h }) };
-  }, [base, p, b, q]);
+  }, [base, liveP, b, q]);
   if (q.status === 'error' || !sim || !base) return <Card id={view.id} title={view.title} q={q}><ErrorState q={q} /></Card>;
 
   const c = sim.central; const last = [...base].reverse().find((x) => x.v !== null);
@@ -332,25 +340,30 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
   const delta = last?.v && end?.v != null ? ((end.v - last.v) / Math.abs(last.v)) * 100 : null;
   const shown = win ? base.slice(-win) : base;
   const unit = b.unit ?? '';
+  const apply = (next: Record<string, number>) => {
+    setP(next);
+    if (!shared) return;
+    for (const param of params) if (typeof next[param.id] === 'number') shared.setControl(param.id, next[param.id]);
+  };
   const savePreset = () => {
     const name = `Preset ${presets.length + 1}`; const next = [...presets, { name, values: p }]; setPresets(next);
     try { localStorage.setItem(`presets:${view.id}`, JSON.stringify(next)); } catch { /* stockage indisponible en sandbox */ }
   };
   const quick = [
-    { l: 'Pessimiste', v: -Math.max(2, Math.abs(p.variation_pct ?? 0) || 3) },
+    { l: 'Pessimiste', v: -Math.max(2, Math.abs(liveP.variation_pct ?? 0) || 3) },
     { l: 'Stable', v: 0 },
-    { l: 'Optimiste', v: Math.max(2, Math.abs(p.variation_pct ?? 0) || 3) },
+    { l: 'Optimiste', v: Math.max(2, Math.abs(liveP.variation_pct ?? 0) || 3) },
   ];
   const maxBar = Math.max(...c.scenario.slice(1).map((x) => Math.abs(x.v ?? 0)), 1);
-  const animKey = `${p.variation_pct}|${p.horizon}|${p.dispersion_pct}|${win}`;
+  const animKey = `${liveP.variation_pct}|${liveP.horizon}|${liveP.dispersion_pct}|${win}`;
 
   return (
     <Card id={view.id} title={view.title} q={q} extra={<span className="rounded-full border border-white px-2 py-0.5 font-medium text-ink">Scénario</span>}>
       <div className="grid gap-3 sm:grid-cols-4">
         <Stat label="Dernière observation" value={last?.v ?? null} unit={unit} sub={last ? new Date(last.t).toLocaleDateString('fr-FR') : '—'} tone="real" />
         <Stat label="Fin d’horizon · central" value={end?.v ?? null} unit={unit} sub={delta === null ? '—' : `${delta >= 0 ? '▲' : '▼'} ${fmtNum(Math.round(delta * 10) / 10)} % vs observé`} tone={delta !== null && delta < 0 ? 'down' : 'up'} />
-        <Stat label="Fourchette" value={null} text={`${fmtNum(lo?.v ?? null)} → ${fmtNum(hi?.v ?? null)}`} unit={unit} sub={`± ${p.dispersion_pct ?? 0} % par période`} tone="band" />
-        <Stat label="Horizon" value={p.horizon ?? 7} unit="pér." sub={c.step ? `pas ≈ ${fmtDuration(c.step)}` : 'pas inconnu'} tone="neutral" />
+        <Stat label="Fourchette" value={null} text={`${fmtNum(lo?.v ?? null)} → ${fmtNum(hi?.v ?? null)}`} unit={unit} sub={`± ${liveP.dispersion_pct ?? 0} % par période`} tone="band" />
+        <Stat label="Horizon" value={liveP.horizon ?? 7} unit="pér." sub={c.step ? `pas ≈ ${fmtDuration(c.step)}` : 'pas inconnu'} tone="neutral" />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_280px]">
@@ -390,20 +403,20 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
         <div className="space-y-3 rounded-xl border border-line bg-app p-4">
           <div className="label text-ink">Hypothèses</div>
           <div className="grid grid-cols-3 gap-1">
-            {quick.map((x) => <button key={x.l} onClick={() => setP({ ...p, variation_pct: x.v })} className={`rounded-full border px-1 py-1 text-[11px] ${p.variation_pct === x.v ? 'border-white bg-white text-black' : 'border-line text-mute hover:text-ink'}`}>{x.l}</button>)}
+            {quick.map((x) => <button key={x.l} onClick={() => apply({ ...liveP, variation_pct: x.v })} className={`rounded-full border px-1 py-1 text-[11px] ${liveP.variation_pct === x.v ? 'border-white bg-white text-black' : 'border-line text-mute hover:text-ink'}`}>{x.l}</button>)}
           </div>
           {params.map((x) => (
             <label key={x.id} className="block text-sm">
               <span className="label flex justify-between"><span>{x.label}</span><span className="num normal-case text-ink">{(p[x.id] ?? x.default) > 0 && x.id === 'variation_pct' ? '+' : ''}{p[x.id] ?? x.default} {x.unit}</span></span>
-              <input type="range" min={x.min} max={x.max} step={x.step} value={p[x.id] ?? x.default} onChange={(e) => setP({ ...p, [x.id]: Number(e.target.value) })} className="mt-1 w-full" />
+              <input type="range" min={x.min} max={x.max} step={x.step} value={liveP[x.id] ?? x.default} onChange={(e) => apply({ ...liveP, [x.id]: Number(e.target.value) })} className="mt-1 w-full" />
             </label>
           ))}
           <div className="flex flex-wrap gap-1.5">
-            <button onClick={() => setP(defaults)} className="rounded-full border border-line px-2.5 py-1 text-xs hover:border-white">Réinitialiser</button>
+            <button onClick={() => apply(defaults)} className="rounded-full border border-line px-2.5 py-1 text-xs hover:border-white">Réinitialiser</button>
             <button onClick={savePreset} className="rounded-full border border-line px-2.5 py-1 text-xs hover:border-white">Enregistrer le preset</button>
-            {presets.map((x) => <button key={x.name} onClick={() => setP(x.values)} className="rounded-full border border-line px-2.5 py-1 text-xs">{x.name}</button>)}
+            {presets.map((x) => <button key={x.name} onClick={() => apply(x.values)} className="rounded-full border border-line px-2.5 py-1 text-xs">{x.name}</button>)}
           </div>
-          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-mute">{[...view.model.assumptions, ...c.assumptions, `fourchette : variation ± ${p.dispersion_pct ?? 0} % (plage d’hypothèses, pas une probabilité)`].map((a) => <li key={a}>{a}</li>)}</ul>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-mute">{[...view.model.assumptions, ...c.assumptions, `fourchette : variation ± ${liveP.dispersion_pct ?? 0} % (plage d’hypothèses, pas une probabilité)`].map((a) => <li key={a}>{a}</li>)}</ul>
           <p className="text-[11px] text-mute">Aucun effet externe · calcul reproductible.</p>
         </div>
       </div>
