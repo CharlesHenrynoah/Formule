@@ -168,6 +168,46 @@ function sameValue(a: unknown, b: unknown) {
   return String(a) === String(b);
 }
 
+/** Invariants d'une matrice, indépendants du domaine. La diagonale unité n'est exigée que si le critère le dit. */
+export function matrixInvariants(matrix: unknown, acceptance?: string): string | null {
+  if (!Array.isArray(matrix) || matrix.length < 1) return 'matrice absente';
+  const n = matrix.length;
+  if (n > 64) return 'matrice trop grande';
+  for (let i = 0; i < n; i++) {
+    const row = matrix[i];
+    if (!Array.isArray(row) || row.length !== n) return 'matrice non carrée';
+    for (let j = 0; j < n; j++) {
+      const a = row[j];
+      const b = (matrix[j] as unknown[])[i];
+      if (typeof a !== 'number' || !Number.isFinite(a)) return `coefficient ${i},${j} non fini`;
+      if (typeof b !== 'number' || Math.abs(a - b) > 1e-6) return `asymétrie ${i},${j}`;
+    }
+  }
+  if (acceptance && /corr[eé]lation|diagonale/i.test(acceptance)) {
+    for (let i = 0; i < n; i++) {
+      const d = (matrix[i] as number[])[i];
+      if (Math.abs(d - 1) > 1e-6) return `diagonale ${i} = ${d}, 1 attendu`;
+    }
+  }
+  return null;
+}
+
+/** Une simulation qui lit ses paramètres doit changer quand ils changent. */
+export function simulationPropagates(source: string, run: (params: Record<string, number>) => number): string | null {
+  if (!/\bparams\b/.test(source)) return null;
+  let low: number;
+  let high: number;
+  try {
+    low = run({ capital: 1, weight: 0.25 });
+    high = run({ capital: 2, weight: 0.75 });
+  } catch (e) {
+    return `simulation refusée : ${(e as Error).message}`;
+  }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return 'simulation non numérique';
+  if (low === high) return 'les paramètres ne modifient pas le résultat';
+  return null;
+}
+
 /** Une fonction générée absente de la vue n'est pas une exigence satisfaite. */
 export function generatedComputeHonored(compute: string | undefined, view: { bindings?: { compute?: string } } | undefined): string | null {
   if (!compute) return null;

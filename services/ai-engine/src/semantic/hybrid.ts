@@ -545,6 +545,25 @@ function applyAgentBindings(reqs: ReqTemplate[], datasets: Map<string, Dataset>,
   });
 }
 
+/** Prochaine action du harness. Null si l'agent ne répond pas : l'exécuteur le dit, il n'invente pas le parcours. */
+export async function askAgentDecision(prompt: string, objectives: unknown[], notes: string[]): Promise<unknown | null> {
+  const base = process.env.FORMULE_HARNESS_URL ?? 'http://127.0.0.1:4007';
+  try {
+    const res = await fetch(`${base.replace(/\/$/, '')}/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt, objectives, notes }),
+      signal: AbortSignal.timeout(90_000),
+    });
+    if (!res.ok) return null;
+    const body = await res.json() as { decision?: unknown };
+    return body.decision ?? null;
+  } catch (e) {
+    console.warn('[ai-engine] decide :', (e as Error).message?.slice(0, 160));
+    return null;
+  }
+}
+
 /** Appel 2 : le harness Python lie. Pas de vérification déterministe de remplacement. */
 export async function bindAndCompose(
   prompt: string,
@@ -587,8 +606,8 @@ export async function diagnoseCorrection(
   if (opts?.budget && !opts.budget.take()) return null;
   const raw = await llm.json<unknown>([
     { role: 'system', content: `Tu corriges un contrat Formule incorrect AVANT de multiplier les acquisitions.
-Priorité : patchRequirements (mesures / filters) — JAMAIS supprimer une exigence obligatoire (mandatory).
-Ne change pas visualization/entities/period/population d'une exigence obligatoire.
+Priorité : patchRequirements (mesures, fonction, visualisation) — JAMAIS supprimer une exigence obligatoire (mandatory).
+Tu peux changer la visualisation, l'opération et la fonction si la méthode échoue. Ne change pas le libellé, les entités, la période ni la population.
 rebind seulement si les datasets déjà lus suffisent. Pas de nouvel appel MCP. JSON uniquement.` },
     { role: 'user', content: `Consigne : ${fenceUntrusted('demande', prompt, 2000)}
 Exigences : ${JSON.stringify(planned.map((p) => ({ id: p.tpl.id, label: p.tpl.label, mandatory: p.tpl.mandatory, status: p.status, reason: p.reason, view: p.tpl.view, op: p.tpl.operation ?? p.tpl.agg, entities: p.tpl.entities, population: p.tpl.population })))}
@@ -602,7 +621,8 @@ Schéma : {"dropRequirementIds?","rebind?","patchRequirements?","note?"}` },
 /**
  * Applique une correction en protégeant les exigences obligatoires :
  * - drop interdit si mandatory
- * - patch ne peut pas altérer view / entities / period / population / transform / operation d'une mandatory
+ * - patch d'une exigence obligatoire peut changer la méthode (vue, opération, fonction)
+ * - il ne peut pas changer le libellé, les entités, la période ni la population
  */
 export function applyCorrection(reqs: ReqTemplate[], correction: Correction, allowedQueryIds: Set<string>): ReqTemplate[] {
   const { allowed: dropAllowed } = filterForbiddenDrops(reqs, correction.dropRequirementIds);
@@ -617,21 +637,25 @@ export function applyCorrection(reqs: ReqTemplate[], correction: Correction, all
     const patch = patches.get(r.id);
     if (patch) {
       if (!r.mandatory) return patch;
-      // Conservation intégrale des intentions analytiques obligatoires (covers/transform/unit figés).
       return {
         ...r,
-        label: patch.label || r.label,
-        title: patch.title || r.title,
+        view: patch.view || r.view,
+        visualization: patch.visualization ?? r.visualization,
+        operation: patch.operation ?? r.operation,
+        agg: patch.agg ?? r.agg,
+        compute: patch.compute ?? r.compute,
         measure: patch.measure ?? r.measure,
         measures: patch.measures ?? r.measures,
         filters: patch.filters ?? r.filters,
         where: patch.where ?? r.where,
         tool: patch.tool?.length ? patch.tool : r.tool,
+        label: r.label,
+        title: r.title,
+        entities: r.entities,
+        population: r.population,
+        period: r.period,
         covers: r.covers,
-        transform: r.transform,
-        unit: r.unit,
-        inputUnit: r.inputUnit,
-        acceptance: `${r.acceptance ?? ''} · patch:mesures`.slice(0, 300),
+        acceptance: r.acceptance,
       };
     }
     const b = rebind.get(r.id);

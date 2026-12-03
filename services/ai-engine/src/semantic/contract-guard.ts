@@ -89,6 +89,21 @@ export function intentKey(r: ReqTemplate): string {
   ].join('|');
 }
 
+/**
+ * Empreinte de l'objectif. La vue, l'opération et la fonction sont des méthodes :
+ * elles peuvent changer sans ouvrir le sceau.
+ */
+export function objectiveKey(r: ReqTemplate): string {
+  return [
+    norm(r.label),
+    norm(r.acceptance ?? ''),
+    (r.entities ?? []).map(norm).sort().join(','),
+    norm(r.population ?? ''),
+    norm(r.period ?? ''),
+    (r.covers ?? []).map(norm).sort().join(','),
+  ].join('|');
+}
+
 /** Retire les unités inventées par le LLM et absentes du prompt (ne pas durcir hors intention). */
 export function stripUngroundedUnits(prompt: string, reqs: ReqTemplate[]): ReqTemplate[] {
   const p = norm(prompt);
@@ -161,7 +176,7 @@ export function sealContract(
   // Relie les points analytiques orphelins aux exigences (covers[]) par signaux structurés.
   const reqsWithCovers = attachOrphanCoverage(analytical.reqs, analyticalCoverage);
 
-  const intentLock = new Map(reqsWithCovers.map((r) => [r.id, intentKey(r)]));
+  const intentLock = new Map(reqsWithCovers.map((r) => [r.id, objectiveKey(r)]));
   const fingerprint = createHash('sha256')
     .update(reqsWithCovers.map((r) => `${r.id}:${intentLock.get(r.id)}`).join(';'))
     .digest('hex')
@@ -257,7 +272,7 @@ export function assertIntentIntact(sealed: SealedContract, reqs: ReqTemplate[]):
       else errors.push(`exigence « ${id} » absente du contrat scellé`);
       continue;
     }
-    if (intentKey(r) !== lock) errors.push(`intention altérée pour « ${r.label} » (view/op/entities/période/population)`);
+    if (objectiveKey(r) !== lock) errors.push(`objectif altéré pour « ${r.label} » (libellé, entités, période, population ou critère)`);
   }
   return errors;
 }
@@ -335,8 +350,8 @@ export function fidelityAgainstPrompt(sealed: SealedContract, planned: PlannedRe
       gaps.push(`manquante : ${r.label}${p.reason ? ` (${p.reason})` : ''}`);
     }
     // Intention lock
-    if (p && intentKey(p.tpl) !== sealed.intentLock.get(r.id)) {
-      gaps.push(`intention dérivée pour ${r.label}`);
+    if (p && objectiveKey(p.tpl) !== sealed.intentLock.get(r.id)) {
+      gaps.push(`objectif dérivé pour ${r.label}`);
     }
   }
   return gaps;

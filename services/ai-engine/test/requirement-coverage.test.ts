@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { datasetOf, resolveRequirement } from '../src/semantic/resolve.js';
 import { bindClauses } from '../src/semantic/points.js';
-import { intentKey, sealContract } from '../src/semantic/contract-guard.js';
+import { objectiveKey, sealContract } from '../src/semantic/contract-guard.js';
 import type { ReqTemplate } from '../src/semantic/lexicon.js';
 import type { Acquired } from '../src/discovery/catalog.js';
 
@@ -124,7 +124,7 @@ describe('couverture d’exigences multi-MCP (pas de special fournisseur)', () =
     expect(planned.every((p) => p.status === 'covered')).toBe(true);
     // Rebind mesure OK : empreinte d’intention inchangée.
     for (const p of planned) {
-      expect(intentKey(p.tpl)).toBe(sealed.intentLock.get(p.tpl.id));
+      expect(objectiveKey(p.tpl)).toBe(sealed.intentLock.get(p.tpl.id));
     }
   });
 });

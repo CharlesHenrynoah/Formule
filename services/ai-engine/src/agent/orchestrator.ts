@@ -9,18 +9,20 @@ import { assembleSpec, bindTools, planActions, planRequirements, queryIdFor, typ
 import { draftAnalytical } from '../semantic/analytical.js';
 import { acquisitionKey, planAcquisitions, type PlannedAcquisition } from '../semantic/acquire-plan.js';
 import { bindClauses } from '../semantic/points.js';
-import { applyCorrection, bindAndCompose, coverageGaps, createRuntimeBudgets, diagnoseCorrection, sealContract } from '../semantic/hybrid.js';
+import { applyCorrection, askAgentDecision, bindAndCompose, coverageGaps, createRuntimeBudgets, diagnoseCorrection, sealContract } from '../semantic/hybrid.js';
 import {
   fidelityAgainstPrompt, independentPromptAudit,
   type ContractConstraints, type SealedContract,
 } from '../semantic/contract-guard.js';
 import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.js';
+import { isolateGenerated } from '../semantic/isolate.js';
+import { steerResolution } from '../semantic/resolution.js';
 import { isMultiSection } from '../semantic/sections.js';
 import { buildWorkspace, cleanupWorkspace, createWorkspace, shadcnAdd, writeWorkspaceFile } from './workspace.js';
 import { emit, setState, type JobRef } from './events.js';
 import { matchView, parseDelta, untouchedEqual, type DeltaOp } from './delta.js';
 import { backendVsOracle, contractGate, runDomCheck, sourceGate, staticGates } from '../evaluation/gates.js';
-import { contradicts, demoSubstitution, expectations, generatedComputeHonored } from '../evaluation/oracle.js';
+import { contradicts, demoSubstitution, expectations, generatedComputeHonored, matrixInvariants, simulationPropagates } from '../evaluation/oracle.js';
 import { isDemoMode } from '../llm.js';
 import { engineBanner } from '../semantic/engine-meta.js';
 
@@ -180,7 +182,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     await emit(job, 'log', { text: `Contraintes conservées : ${[...constraints.design, ...constraints.interactions, ...constraints.reliability, ...constraints.global].slice(0, 8).join(' · ')}` });
   }
   check(job);
-  if (!reqs.length) return blocked(job, prompt, named.length ? scoped : catalog);
+  if (!reqs.length) return blocked(job, prompt, scope.named ? scoped : catalog);
 
   // Couverture structurée + audit structurel AVANT toute acquisition (pas de matching lexical).
   let gapsBefore = [
@@ -205,6 +207,50 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     }
   }
 
+  const steered = await steerResolution({
+    objectives: reqs.map((r) => ({ id: r.id, label: r.label, acceptance: r.acceptance })),
+    maxSteps: 2,
+    decide: async (state) => {
+      if (!budget.take()) return null;
+      return askAgentDecision(prompt, state.objectives, state.notes);
+    },
+    onAcquire: async (d) => {
+      if (!d.toolHints.length && !d.purpose) return { ok: false, detail: `plan de lecture vide pour ${d.objectiveId}` };
+      if (d.toolHints.length) {
+        const prev = draft.toolHints.get(d.objectiveId) ?? [];
+        draft.toolHints.set(d.objectiveId, [...new Set([...prev, ...d.toolHints])]);
+      }
+      return { ok: true, detail: `lecture décidée pour ${d.objectiveId}` };
+    },
+    onCompute: async (d) => {
+      const goal = reqs.find((r) => r.id === d.objectiveId);
+      if (/\bparams\b/.test(d.source)) {
+        const gap = simulationPropagates(d.source, (params) => {
+          const out = isolateGenerated(d.source, { rows: [], params });
+          if (out.kind !== 'scalar') throw new Error(`reçu ${out.kind}`);
+          return out.value;
+        });
+        if (gap) return { ok: false, detail: gap };
+      }
+      try {
+        const out = isolateGenerated(d.source, []);
+        if (d.expect === 'matrix') {
+          if (out.kind !== 'matrix') return { ok: false, detail: `matrice attendue, reçu ${out.kind}` };
+          const bad = matrixInvariants(out.matrix, goal?.acceptance);
+          if (bad) return { ok: false, detail: bad };
+        }
+      } catch (e) {
+        return { ok: false, detail: `calcul refusé : ${(e as Error).message}` };
+      }
+      return { ok: true, detail: `fonction retenue pour ${d.objectiveId}` };
+    },
+  });
+  for (const [id, source] of steered.compute) {
+    const current = reqs.find((r) => r.id === id);
+    if (current) reqs = reqs.map((r) => (r.id === id ? { ...r, compute: source } : r));
+  }
+  if (steered.notes.length) await emit(job, 'log', { text: `Parcours agent : ${steered.notes.slice(0, 4).join(' · ')}` });
+
   const acqHints = { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions };
   const { planned: acqPlan, unresolved } = await planAcquisitions(reqs, scoped, prompt, fileIds, new Set(), acqHints, mcp);
   if (!acqPlan.length) {
@@ -213,7 +259,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
       await emit(job, 'answer', { text: `Aucune lecture autorisée ne couvre le contrat : ${unresolved.join(' ; ')}. Précise les arguments obligatoires (fichier, devise, période…).` });
       return;
     }
-    return blocked(job, prompt, named.length ? scoped : catalog);
+    return blocked(job, prompt, scope.named ? scoped : catalog);
   }
   await emit(job, 'log', { text: `Acquisitions mutualisées : ${acqPlan.length} lecture(s) pour ${reqs.filter((r) => r.view !== 'note').length} exigence(s) · budget MCP ${mcp.usedReads}/${mcp.maxReads}` });
 

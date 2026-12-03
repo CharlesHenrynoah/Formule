@@ -7,7 +7,7 @@ import { createRuntimeBudgets, McpBudget } from '../src/semantic/budgets.js';
 import { wantsDocumentation, planAcquisitions } from '../src/semantic/acquire-plan.js';
 import { isDerivedDataset, recomputeDerivedDatasets } from '../src/semantic/fusion.js';
 import { freezeReqs } from '../src/semantic/analytical.js';
-import { intentKey, sealContract, structuredCoverageGaps } from '../src/semantic/contract-guard.js';
+import { intentKey, objectiveKey, sealContract, structuredCoverageGaps } from '../src/semantic/contract-guard.js';
 import { assembleSpec } from '../src/semantic/plan.js';
 import { validate } from '../src/discovery/args-synth.js';
 import { datasetOf, type Dataset } from '../src/semantic/resolve.js';
@@ -318,7 +318,8 @@ describe('consolidation · seal verrouille les exigences validées', () => {
       ['Prix'],
       { global: [], design: [], interactions: [], reliability: [] },
     );
-    expect(sealed.intentLock.get('r1')).toBe(intentKey(sealed.reqs[0]!));
+    expect(sealed.intentLock.get('r1')).toBe(objectiveKey(sealed.reqs[0]!));
+    expect(objectiveKey(sealed.reqs[0]!)).toBe(objectiveKey({ ...sealed.reqs[0]!, view: 'table', operation: 'sum' }));
     expect(sealed.fingerprint).toHaveLength(16);
   });
 });

@@ -43,12 +43,14 @@ function fakeAcq(queryId: string, raw: unknown, args: Record<string, unknown> = 
 }
 
 describe('PR6 · 1 immutabilité du contrat scellé', () => {
-  it('détecte une altération de view/entities/période', () => {
+  it('laisse changer la vue et détecte une altération d’entité', () => {
     const sealed = sealContract('Montre le KPI prix', [
       req({ id: 'r1', label: 'Prix', view: 'kpi', entities: ['Bitcoin'], period: '30 jours' }),
     ], ['Prix'], { global: [], design: [], interactions: [], reliability: [] });
-    const mutated = [{ ...sealed.reqs[0]!, view: 'table' as const, visualization: 'table' as const }];
-    expect(assertIntentIntact(sealed, mutated).some((e) => /altérée|intention/i.test(e))).toBe(true);
+    const method = [{ ...sealed.reqs[0]!, view: 'table' as const, visualization: 'table' as const }];
+    expect(assertIntentIntact(sealed, method)).toEqual([]);
+    const mutated = [{ ...sealed.reqs[0]!, entities: ['Ethereum'] }];
+    expect(assertIntentIntact(sealed, mutated).some((e) => /altéré|objectif/i.test(e))).toBe(true);
   });
 });
 
@@ -66,12 +68,13 @@ describe('PR6 · 2 interdiction de supprimer les exigences obligatoires', () => 
     expect(out.some((r) => r.id === 'opt')).toBe(false);
   });
 
-  it('patch mandatory ne change pas view/entities', () => {
+  it('patch mandatory change la vue et conserve les entités', () => {
     const reqs = [req({ id: 'r1', label: 'Cap', view: 'kpi', entities: ['Bitcoin'], measures: ['wrong'] })];
     const out = applyCorrection(reqs, {
-      patchRequirements: [{ id: 'r1', label: 'Cap', visualization: 'table', entities: ['Ethereum'], measures: ['market_cap'] }],
+      patchRequirements: [{ id: 'r1', label: 'Autre', visualization: 'table', entities: ['Ethereum'], measures: ['market_cap'] }],
     }, new Set());
-    expect(out[0].view).toBe('kpi');
+    expect(out[0].view).toBe('table');
+    expect(out[0].label).toBe('Cap');
     expect(out[0].entities).toEqual(['Bitcoin']);
     expect(out[0].measures).toContain('market_cap');
   });

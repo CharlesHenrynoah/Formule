@@ -12,6 +12,7 @@ export type GeneratedResult =
   | { kind: 'groups'; groups: ComputedGroup[] }
   | { kind: 'scalar'; value: number }
   | { kind: 'series'; points: ComputedPoint[] }
+  | { kind: 'matrix'; matrix: number[][] }
   | { kind: 'rows'; rows: Record<string, unknown>[] };
 
 /** Classe le retour d'une fonction générée. Le format n'est pas imposé à l'avance. */
@@ -22,6 +23,9 @@ export function classifyGenerated(value: unknown): GeneratedResult {
     if (typeof rec.value === 'number' && Number.isFinite(rec.value) && rec.name == null && rec.label == null) {
       return { kind: 'scalar', value: rec.value };
     }
+  }
+  if (Array.isArray(value) && value.length > 0 && value.length <= 64 && value.every((row) => Array.isArray(row) && row.length === value.length && row.every((n) => typeof n === 'number' && Number.isFinite(n)))) {
+    return { kind: 'matrix', matrix: value as number[][] };
   }
   if (!Array.isArray(value) || value.length < 1 || value.length > 500) throw new Error('résultat illisible');
   const rows = value.filter((item) => item && typeof item === 'object' && !Array.isArray(item)) as Record<string, unknown>[];

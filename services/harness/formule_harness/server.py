@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from formule_harness.agent import bind, load_env, prefer_ipv4
+from formule_harness.agent import bind, decide, load_env, prefer_ipv4
 
 PORT = 4007
 
@@ -29,7 +29,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "engine": "strands-harness", "language": "python"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.split("?", 1)[0] != "/bind":
+        path = self.path.split("?", 1)[0]
+        if path not in {"/bind", "/decide"}:
             self._send(404, {"code": "not_found"})
             return
         length = int(self.headers.get("content-length") or 0)
@@ -39,9 +40,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"code": "json", "message": "corps illisible"})
             return
         prompt = str(incoming.get("prompt") or "")
-        requirements = incoming.get("requirements") if isinstance(incoming.get("requirements"), list) else []
-        datasets = incoming.get("datasets") if isinstance(incoming.get("datasets"), list) else []
         try:
+            if path == "/decide":
+                objectives = incoming.get("objectives") if isinstance(incoming.get("objectives"), list) else []
+                notes = [str(x) for x in incoming.get("notes") or [] if isinstance(x, str)]
+                self._send(200, decide(prompt, objectives, notes))
+                return
+            requirements = incoming.get("requirements") if isinstance(incoming.get("requirements"), list) else []
+            datasets = incoming.get("datasets") if isinstance(incoming.get("datasets"), list) else []
             self._send(200, bind(prompt, requirements, datasets))
         except Exception as exc:  # le modèle ou le réseau — pas un veto d'intention
             self._send(503, {"code": "harness", "message": str(exc)[:300]})

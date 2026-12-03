@@ -11,12 +11,15 @@ from formule_harness.parse import bindings_of, extract_object
 
 _agent: Any = None
 
-INSTRUCTIONS = """Tu es l'agent Formule.
-Tu relies chaque exigence analytique à une lecture MCP déjà faite.
-Tu choisis. Tu ne rejettes pas une intention au motif qu'un contrôle déterministe la trouverait imparfaite.
-Réponds uniquement par un objet JSON de la forme
-{"bindings":[{"requirementId":"id","queryId":"id de lecture","measure":"chemin.du.champ"}]}
-Une exigence, une lecture. Omets une exigence seulement si aucune lecture ne peut la porter.
+INSTRUCTIONS = """Tu es l'orchestrateur Formule.
+Tu construis le parcours. Le logiciel exécute, isole et vérifie. Tu n'appelles aucun outil toi-même.
+Tu ne modifies jamais l'objectif : libellé, entités, période, population, critère d'acceptation.
+Si une méthode échoue, tu en proposes une autre. Tu n'inventes aucune donnée.
+Si le message commence par MODE=decide, réponds par un seul objet
+{"action":"acquire"|"compute"|"assemble"|"stop","objectiveId":"...","toolHints":[],"purpose":"...","needs":[],"source":"function nom(rows){ return ... }","expect":"scalar"|"groups"|"series"|"matrix"|"rows","reason":"..."}.
+acquire quand une lecture manque. compute pour la fonction. assemble quand la méthode peut être exécutée. stop seulement si c'est impossible sans inventer.
+Si le message commence par MODE=bind, réponds par
+{"bindings":[{"requirementId":"id","queryId":"id de lecture","measure":"chemin.du.champ"}]}.
 """
 
 
@@ -99,7 +102,7 @@ def text_of(result: Any) -> str:
 
 def bind(prompt: str, requirements: list[dict[str, Any]], datasets: list[dict[str, Any]]) -> dict[str, Any]:
     ask = (
-        "Consigne :\n"
+        "MODE=bind\nConsigne :\n"
         + prompt[:7000]
         + "\n\nExigences :\n"
         + _dump(requirements)[:8000]
@@ -109,6 +112,19 @@ def bind(prompt: str, requirements: list[dict[str, Any]], datasets: list[dict[st
     raw = text_of(harness()(ask))
     found = bindings_of(extract_object(raw))
     return {"source": "harness", "bindings": found, "text": raw[:2000]}
+
+
+def decide(prompt: str, objectives: list[dict[str, Any]], notes: list[str]) -> dict[str, Any]:
+    ask = (
+        "MODE=decide\nConsigne :\n"
+        + prompt[:7000]
+        + "\n\nObjectifs scellés :\n"
+        + _dump(objectives)[:8000]
+        + "\n\nObservations :\n"
+        + _dump(notes)[:4000]
+    )
+    raw = text_of(harness()(ask))
+    return {"source": "harness", "decision": extract_object(raw), "text": raw[:2000]}
 
 
 def _dump(value: Any) -> str:
