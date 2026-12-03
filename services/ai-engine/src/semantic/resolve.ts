@@ -1,9 +1,10 @@
 import {
   collectionFields, inferContract, getCollection, getPath, parseTime, NON_ADDITIVE,
-  planFromIntent, validateTransformPlan,
+  planFromIntent, validateTransformPlan, type GeneratedResult,
   type DataContract, type FieldContract, type TransformPlan, type ViewSpec,
 } from '@formule/contracts';
 import type { Acquired } from '../discovery/catalog.js';
+import { isolateGenerated } from './isolate.js';
 import { norm, type ClauseFilter, type ReqTemplate } from './lexicon.js';
 
 export { NON_ADDITIVE };
@@ -93,11 +94,66 @@ function buildPipeline(
   return v.ok ? v.plan : undefined;
 }
 
+const expectKind: Record<string, GeneratedResult['kind']> = {
+  kpi: 'scalar', bars: 'groups', donut: 'groups', line: 'series', simulation: 'series',
+};
+
+/** Le calcul généré est la seule transformation. Une forme inattendue ne retombe pas sur une agrégation. */
+function bindGenerated(req: ReqTemplate, ds: Dataset, viewId: string, queryId: string, src: string): Resolution {
+  const want = expectKind[req.view];
+  if (!want) return { ok: false, reason: `calcul généré non applicable à « ${req.view} » (${src})` };
+  const rows = ds.collection ? (getCollection(ds.acq.raw, ds.collection) ?? []) : [ds.acq.raw];
+  let produced: GeneratedResult;
+  try { produced = isolateGenerated(req.compute!, rows); }
+  catch (e) { return { ok: false, reason: `calcul généré refusé (${src}) : ${(e as Error).message}` }; }
+  if (produced.kind !== want) return { ok: false, reason: `calcul généré : ${want} attendu, reçu ${produced.kind} (${src})` };
+  const coll = ds.collection ?? 'racine';
+  if (req.view === 'kpi') {
+    return {
+      ok: true, evidencePath: coll, view: {
+        kind: 'kpi', id: viewId, title: req.title, queryId, requirementIds: [req.id],
+        bindings: { compute: req.compute, unit: req.unit ?? null, ...(ds.collection ? { collection: ds.collection } : {}) },
+      },
+    };
+  }
+  if (req.view === 'bars' || req.view === 'donut') {
+    return {
+      ok: true, evidencePath: coll, view: {
+        kind: req.view, id: viewId, title: req.title, queryId, requirementIds: [req.id],
+        bindings: { collection: coll, label: 'name', agg: 'count', unit: null, limit: 8, compute: req.compute },
+      },
+    };
+  }
+  if (req.view === 'simulation') {
+    return {
+      ok: true, evidencePath: coll, view: {
+        kind: 'simulation', id: viewId, title: req.title, queryId, requirementIds: [req.id],
+        bindings: { collection: coll, t: 't', v: 'v', unit: req.unit ?? null, compute: req.compute },
+        model: { name: 'derive_lineaire', params: [
+          { id: 'variation_pct', label: 'Variation par période', min: -20, max: 20, step: 0.5, default: 0, unit: '%' },
+          { id: 'horizon', label: 'Horizon', min: 1, max: 30, step: 1, default: 7, unit: 'pér.' },
+        ], assumptions: ['scénario calculé sur la série générée, distinct des données observées'] },
+      },
+    };
+  }
+  return {
+    ok: true, evidencePath: coll, view: {
+      kind: 'line', id: viewId, title: req.title, queryId, requirementIds: [req.id],
+      bindings: {
+        collection: coll, t: 't', compute: req.compute,
+        series: [{ path: 'v', label: req.title.slice(0, 40), unit: req.unit ?? null }],
+        normalize: 'none',
+      },
+    },
+  };
+}
+
 /** Lie une exigence aux champs RÉELLEMENT présents dans le brut. Aucune mesure inventée. */
 export function resolveRequirement(req: ReqTemplate, ds: Dataset, viewId: string, queryId: string): Resolution {
   const src = `${ds.acq.ref.serverName} · ${ds.acq.ref.tool.name}`;
   if (ds.acq.envelope.status === 'error') return { ok: false, reason: `lecture en échec sur ${src} (${ds.acq.envelope.error?.message ?? 'erreur'})` };
   if (ds.docOnly) return { ok: false, reason: `seule une documentation textuelle est disponible sur ${src} : aucune mesure` };
+  if (req.compute) return bindGenerated(req, ds, viewId, queryId, src);
   // La fenêtre d'une mesure doit être attestée par le champ ; une fenêtre 7j
   // ne peut jamais servir de substitut à une fenêtre 24h.
   const window = req.measureWindow?.match(/^(\d+)\s+(jours?|heures?)$/);

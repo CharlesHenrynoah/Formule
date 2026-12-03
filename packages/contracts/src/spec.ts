@@ -40,6 +40,8 @@ export const RequirementSchema = z.object({
   measures: z.array(z.string().max(80)).max(12).optional(),
   transform: z.enum(['base100']).optional(),
   covers: z.array(z.string().max(120)).max(12).optional(),
+  /** Fonction pure générée. Sa présence interdit de la remplacer par une agrégation. */
+  compute: z.string().min(12).max(4000).optional(),
   /** Plan de transformation déclaratif (validé strictement via TransformPlanSchema à l'exécution). */
   pipeline: z.object({
     source: z.object({ collection: z.string().min(1).max(200) }),
@@ -81,9 +83,11 @@ export const KpiView = z.object({
   kind: z.literal('kpi'), id: z.string(), title: z.string().max(80), queryId: z.string(),
   bindings: z.object({
     value: Path.optional(), aggregate: AggregateSchema.optional(),
+    collection: Path.optional(),
     unit: z.string().max(20).nullable(), unitPath: Path.optional(), observedAt: Path.optional(),
     spark: z.object({ collection: Path, t: Path, v: Path }).optional(),
-  }).refine((b) => !!b.value !== !!b.aggregate, 'value XOR aggregate'),
+    compute: z.string().min(12).max(4000).optional(),
+  }).refine((b) => [b.value, b.aggregate, b.compute].filter(Boolean).length === 1, 'value, aggregate ou compute'),
   requirementIds: z.array(z.string()).default([]),
   section: z.string().max(40).optional(),
 });
@@ -94,6 +98,7 @@ export const LineView = z.object({
     series: z.array(z.object({ path: Path, label: z.string().max(40), unit: z.string().max(20).nullable() })).min(1).max(4),
     /** Transformation déclarative appliquée au rendu (jamais une substitution de mesure). */
     normalize: z.enum(['none', 'base100']).default('none'),
+    compute: z.string().min(12).max(4000).optional(),
   }),
   requirementIds: z.array(z.string()).default([]),
   section: z.string().max(40).optional(),
@@ -118,7 +123,10 @@ export const RankingView = z.object({
 });
 export const SimulationView = z.object({
   kind: z.literal('simulation'), id: z.string(), title: z.string().max(80), queryId: z.string(),
-  bindings: z.object({ collection: Path, t: Path, v: Path, unit: z.string().max(20).nullable() }),
+  bindings: z.object({
+    collection: Path, t: Path, v: Path, unit: z.string().max(20).nullable(),
+    compute: z.string().min(12).max(4000).optional(),
+  }),
   model: z.object({
     name: z.literal('derive_lineaire'),
     params: z.array(z.object({ id: z.string(), label: z.string(), min: z.number(), max: z.number(), step: z.number(), default: z.number(), unit: z.string().max(10) })),
@@ -133,7 +141,13 @@ export const NoteView = z.object({
   section: z.string().max(40).optional(),
 });
 
-const GroupBindings = z.object({ collection: Path, where: z.array(Where).max(4).optional(), label: Path, metric: Path.optional(), agg: z.enum(['sum', 'count', 'avg', 'identity']).default('count'), unit: z.string().max(20).nullable(), limit: z.number().int().min(2).max(24).default(8) });
+const GroupBindings = z.object({
+  collection: Path, where: z.array(Where).max(4).optional(), label: Path, metric: Path.optional(),
+  agg: z.enum(['sum', 'count', 'avg', 'identity']).default('count'), unit: z.string().max(20).nullable(),
+  limit: z.number().int().min(2).max(24).default(8),
+  /** Fonction pure générée. Si présente, elle remplace l'agrégation générique. */
+  compute: z.string().min(12).max(4000).optional(),
+});
 export const BarsView = z.object({ kind: z.literal('bars'), id: z.string(), title: z.string().max(80), queryId: z.string(), bindings: GroupBindings, requirementIds: z.array(z.string()).default([]), section: z.string().max(40).optional() });
 export const DonutView = z.object({ kind: z.literal('donut'), id: z.string(), title: z.string().max(80), queryId: z.string(), bindings: GroupBindings, requirementIds: z.array(z.string()).default([]), section: z.string().max(40).optional() });
 export const HistogramView = z.object({

@@ -1,0 +1,15 @@
+---
+description: Après chaque mise à jour du code, commit et push sur origin/main
+alwaysApply: true
+---
+
+# Publication automatique sur main
+
+Après chaque modification de code, correctif ou création de fichier dans ce dépôt, publie le résultat sur la branche distante `main` (`origin`, https://github.com/CharlesHenrynoah/Formule.git).
+
+1. N'ajoute pas les secrets (`.env`, clés, jetons, `.venv`).
+2. Crée un commit dont le message dit pourquoi le changement existe.
+3. Intègre ce commit dans `main` locale par fast-forward ou merge. Pas de rebase destructif.
+4. Pousse `main` vers `origin`.
+
+N'utilise jamais `push --force` sur `main`. Si l'historique distant a divergé, arrête-toi et dis-le avant d'envoyer quoi que ce soit.

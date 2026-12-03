@@ -137,6 +137,7 @@ export function assembleSpec(input: {
       ...(t.transform ? { transform: t.transform } : {}),
       ...(t.covers?.length ? { covers: t.covers.map((c) => c.slice(0, 120)).slice(0, 12) } : {}),
       ...(t.pipeline?.steps?.length ? { pipeline: t.pipeline as Requirement['pipeline'] } : {}),
+      ...(t.compute ? { compute: t.compute } : {}),
     };
   });
   const styleBase = styleFromConstraints(constraints);

@@ -168,6 +168,19 @@ function sameValue(a: unknown, b: unknown) {
   return String(a) === String(b);
 }
 
+/** Une fonction générée absente de la vue n'est pas une exigence satisfaite. */
+export function generatedComputeHonored(compute: string | undefined, view: { bindings?: { compute?: string } } | undefined): string | null {
+  if (!compute) return null;
+  if (view?.bindings?.compute !== compute) return 'calcul généré absent : agrégation générique refusée';
+  return null;
+}
+
+/** Une source de démonstration ne remplace pas une source réelle déjà lue. */
+export function demoSubstitution(sourceDemo: boolean, realSourcePresent: boolean): string | null {
+  if (sourceDemo && realSourcePresent) return 'source de démonstration substituée à une source réelle';
+  return null;
+}
+
 /** Refuse toute divergence avec le contrat d'origine jusqu'à la certification. */
 export function contradicts(
   req: {

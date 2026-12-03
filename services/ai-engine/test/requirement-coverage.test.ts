@@ -52,6 +52,30 @@ describe('couverture d’exigences multi-MCP (pas de special fournisseur)', () =
     expect(r.pipeline?.steps.some((s) => s.op === 'LIMIT')).toBe(true);
   });
 
+  it('répartition : la fonction générée produit les parts, sans regrouper par nom', () => {
+    const compute = `function parts(rows) {
+      const result = { hausse: 0, baisse: 0, stable: 0, indisponible: 0 };
+      for (const row of rows) {
+        const change = row.variation_24h_pct;
+        if (change == null || !Number.isFinite(change)) result.indisponible++;
+        else if (change > 0) result.hausse++;
+        else if (change < 0) result.baisse++;
+        else result.stable++;
+      }
+      return Object.entries(result).filter(([, value]) => value > 0).map(([name, value]) => ({ name, value }));
+    }`;
+    const r = resolveRequirement(
+      req({ id: 'breadth', label: 'Répartition des actifs en hausse et en baisse', view: 'donut', compute }),
+      ds, 'v_breadth', 'q_markets',
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.view.kind).toBe('donut');
+    const b = r.view.bindings as { compute?: string; label: string };
+    expect(b.compute).toContain('function parts');
+    expect(b.label).toBe('name');
+  });
+
   it('Proportion en hausse : ratio → FILTER+RATIO sans mesure inventée', () => {
     const r = resolveRequirement(
       req({

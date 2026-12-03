@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from 'recharts';
 import { notify } from './bridge';
 import {
-  aggregate, filterRows, getCollection, getPath, rank, toSeries, toBase100, detectGaps, simulateLinear, SERIES_COLORS, classifyValue,
+  aggregate, classifyGenerated, filterRows, getCollection, getPath, rank, runPure, toSeries, toBase100, detectGaps, simulateLinear, SERIES_COLORS, classifyValue,
   type ViewSpec, type Point,
 } from '@formule/contracts/browser';
 import type { QueryState } from './App';
@@ -48,6 +48,14 @@ export function KpiView({ view, q }: { view: V<'kpi'>; q: QueryState }) {
   const b = view.bindings;
   const res = useMemo(() => {
     if (q.raw == null) return null;
+    if (b.compute) {
+      try {
+        const rows = b.collection ? (getCollection(q.raw, b.collection) ?? []) : (Array.isArray(q.raw) ? q.raw : [q.raw]);
+        const produced = classifyGenerated(runPure(b.compute, rows));
+        if (produced.kind !== 'scalar') return null;
+        return { state: 'available' as const, value: produced.value, unit: b.unit, reason: undefined, count: rows.length, skipped: 0 };
+      } catch { return null; }
+    }
     if (b.aggregate) return aggregate(q.raw, b.aggregate, b.unit, refTime(q));
     const cv = classifyValue(getPath(q.raw, b.value!), 'number');
     const unit = b.unitPath ? (getPath(q.raw, b.unitPath) as string) : b.unit;
@@ -142,6 +150,14 @@ function SeriesPanel({ series, height }: { series: { name: string; points: Point
 export function LineView({ view, q }: { view: V<'line'>; q: QueryState }) {
   const b = view.bindings;
   const data = useMemo(() => {
+    if (b.compute) {
+      try {
+        const rows = q.raw == null ? [] : (getCollection(q.raw, b.collection) ?? []);
+        const produced = classifyGenerated(runPure(b.compute, rows));
+        if (produced.kind !== 'series') return null;
+        return [{ name: view.title, points: produced.points, rejected: 0, color: seriesColor(0), area: true }];
+      } catch { return null; }
+    }
     const rows = q.raw == null ? undefined : getCollection(q.raw, b.collection);
     if (!rows) return null;
     const base100 = b.normalize === 'base100';
@@ -270,7 +286,17 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
   const [presets, setPresets] = useState<{ name: string; values: Record<string, number> }[]>(() => {
     try { return JSON.parse(localStorage.getItem(`presets:${view.id}`) ?? '[]'); } catch { return []; }
   });
-  const base = useMemo(() => { const rows = q.raw == null ? undefined : getCollection(q.raw, b.collection); return rows ? toSeries(rows, b.t, b.v, getPath).points : null; }, [q, b]);
+  const base = useMemo(() => {
+    const rows = q.raw == null ? undefined : getCollection(q.raw, b.collection);
+    if (!rows) return null;
+    if (b.compute) {
+      try {
+        const produced = classifyGenerated(runPure(b.compute, rows));
+        return produced.kind === 'series' ? produced.points : null;
+      } catch { return null; }
+    }
+    return toSeries(rows, b.t, b.v, getPath).points;
+  }, [q, b]);
   const sim = useMemo(() => {
     if (!base) return null;
     const h = p.horizon ?? 7, v = p.variation_pct ?? 0, d = p.dispersion_pct ?? 0;

@@ -10,3 +10,4 @@ export type { AppSpec, ViewSpec, QuerySpec, ActionSpec, AppDataBundle, Aggregate
 export type { AcquisitionEnvelope, FailureKind } from './envelope.js';
 export { FAILURE_LABEL } from './envelope.js';
 export * from './shapes.js';
+export * from './sandbox.js';

@@ -13,7 +13,8 @@
     "frontend"
   ],
   "scripts": {
-    "dev": "concurrently -k --names sto,hub,val,apps,voice,ai,gw,ui --prefix-colors gray,cyan,yellow,magenta,blue,green,white,red \"npm:dev -w @formule/storage\" \"npm:dev -w @formule/mcp-hub\" \"npm:dev -w @formule/validator\" \"npm:dev -w @formule/app-agents\" \"npm:dev -w @formule/voice-gateway\" \"npm:dev -w @formule/ai-engine\" \"npm:dev -w @formule/api-gateway\" \"npm:dev -w @formule/frontend\"",
+    "dev:harness": "cd services/harness && .venv/bin/python -m formule_harness",
+    "dev": "concurrently -k --names sto,hub,val,apps,voice,ai,gw,ui,harness --prefix-colors gray,cyan,yellow,magenta,blue,green,white,red,brightCyan \"npm:dev -w @formule/storage\" \"npm:dev -w @formule/mcp-hub\" \"npm:dev -w @formule/validator\" \"npm:dev -w @formule/app-agents\" \"npm:dev -w @formule/voice-gateway\" \"npm:dev -w @formule/ai-engine\" \"npm:dev -w @formule/api-gateway\" \"npm:dev -w @formule/frontend\" \"cd services/harness && .venv/bin/python -m formule_harness\"",
     "start": "npm run build -w @formule/frontend && FORMULE_SERVE_STUDIO=1 concurrently -k --names sto,hub,val,apps,voice,ai,gw \"npm:start -w @formule/storage\" \"npm:start -w @formule/mcp-hub\" \"npm:start -w @formule/validator\" \"npm:start -w @formule/app-agents\" \"npm:start -w @formule/voice-gateway\" \"npm:start -w @formule/ai-engine\" \"npm:start -w @formule/api-gateway\"",
     "test": "vitest run",
     "test:watch": "vitest",

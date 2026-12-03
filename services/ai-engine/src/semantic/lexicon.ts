@@ -57,6 +57,8 @@ export interface ReqTemplate {
   transform?: 'base100';
   /** Points de coverage portés explicitement (pas une détection lexicale). */
   covers?: string[];
+  /** Fonction pure générée pour cette exigence. Le runtime l'exécute, il ne la réécrit pas. */
+  compute?: string;
   /** Plan d'opérateurs (FILTER/COUNT/SUM/…/NORMALIZE) — indépendant du graphique. */
   pipeline?: {
     source: { collection: string };

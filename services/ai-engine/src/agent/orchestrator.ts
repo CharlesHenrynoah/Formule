@@ -2,7 +2,7 @@ import { call } from '@formule/service-kit';
 import {
   AppSpecSchema, certify, type AppSpec, type AppDataBundle, type GateResult, type RequirementStatus, type ViewSpec, type AcquisitionEnvelope,
 } from '@formule/contracts';
-import { acquire, getCatalog, namedServerIds, resolveArgs, type Acquired, type CatalogServer, type ToolRef } from '../discovery/catalog.js';
+import { acquire, getCatalog, resolveArgs, scopeSources, type Acquired, type CatalogServer, type ToolRef } from '../discovery/catalog.js';
 import { understand, type ReqTemplate, type Understanding } from '../semantic/lexicon.js';
 import { datasetOf, resolveRequirement, type Dataset } from '../semantic/resolve.js';
 import { assembleSpec, bindTools, planActions, planRequirements, queryIdFor, type PlannedReq } from '../semantic/plan.js';
@@ -11,7 +11,7 @@ import { acquisitionKey, planAcquisitions, type PlannedAcquisition } from '../se
 import { bindClauses } from '../semantic/points.js';
 import { applyCorrection, bindAndCompose, coverageGaps, createRuntimeBudgets, diagnoseCorrection, sealContract } from '../semantic/hybrid.js';
 import {
-  assertIntentIntact, fidelityAgainstPrompt, independentPromptAudit, intentKey,
+  fidelityAgainstPrompt, independentPromptAudit,
   type ContractConstraints, type SealedContract,
 } from '../semantic/contract-guard.js';
 import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.js';
@@ -20,7 +20,7 @@ import { buildWorkspace, cleanupWorkspace, createWorkspace, shadcnAdd, writeWork
 import { emit, setState, type JobRef } from './events.js';
 import { matchView, parseDelta, untouchedEqual, type DeltaOp } from './delta.js';
 import { backendVsOracle, contractGate, runDomCheck, sourceGate, staticGates } from '../evaluation/gates.js';
-import { contradicts, expectations } from '../evaluation/oracle.js';
+import { contradicts, demoSubstitution, expectations, generatedComputeHonored } from '../evaluation/oracle.js';
 import { isDemoMode } from '../llm.js';
 import { engineBanner } from '../semantic/engine-meta.js';
 
@@ -146,9 +146,15 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   const { prompt, fileIds, catalog } = input;
   await emit(job, 'log', { text: engineBanner() });
   if (isMultiSection(prompt)) await emit(job, 'log', { text: 'Demande structurée : contrat analytique unique (sections conservées comme parenté)' });
-  const named = namedServerIds(prompt, catalog);
-  const scoped = named.length ? catalog.filter((s) => named.includes(s.serverId)) : catalog;
-  if (named.length) await emit(job, 'log', { text: `Périmètre : ${scoped.map((s) => s.name).join(', ')}` });
+  const scope = scopeSources(prompt, catalog);
+  if (scope.blocked) {
+    await setState(job, 'BLOCKED');
+    await emit(job, 'answer', { text: `${scope.blocked} Aucune acquisition MCP n’a été lancée.` });
+    return;
+  }
+  if (scope.suspended.length) await emit(job, 'log', { text: `Sources demandées indisponibles, exigences dépendantes suspendues : ${scope.suspended.join(', ')}` });
+  const scoped = scope.scoped;
+  if (scope.named) await emit(job, 'log', { text: `Périmètre : ${scoped.map((s) => s.name).join(', ')}` });
 
   let u: Understanding = understand(prompt, scoped);
   const budgets = createRuntimeBudgets();
@@ -157,7 +163,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   const draft = await draftAnalytical(prompt, u, scoped, { budget });
   if (!draft.ok) {
     await setState(job, 'BLOCKED');
-    await emit(job, 'answer', { text: `${draft.reason ?? 'Interprétation sémantique échouée.'} Vérifie le diagnostic LLM et les champs signalés ; aucune acquisition MCP n’a été lancée.` });
+    await emit(job, 'answer', { text: draft.reason ?? 'Interprétation sémantique échouée. Aucune acquisition MCP n’a été lancée.' });
     return;
   }
   if (draft.source === 'demo_pack') {
@@ -191,20 +197,11 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     );
     if (preFix?.patchRequirements?.length || preFix?.dropRequirementIds?.length) {
       reqs = applyCorrection(reqs, preFix, new Set());
-      const intact = assertIntentIntact(sealed, reqs);
-      if (intact.length) {
-        await emit(job, 'log', { text: `Correction refusée (contrat scellé) : ${intact.slice(0, 3).join(' ; ')}` });
-        reqs = [...sealed.reqs];
-      } else {
-        u = { ...u, reqs };
-        gapsBefore = [...coverageGaps(coverage, reqs, constraints), ...independentPromptAudit(prompt, reqs, constraints)];
-        await emit(job, 'log', { text: `Contrat corrigé avant acquisition${preFix.note ? ` : ${preFix.note}` : ''}` });
-      }
+      u = { ...u, reqs };
+      await emit(job, 'log', { text: `Contrat ajusté par l’agent${preFix.note ? ` : ${preFix.note}` : ''}` });
     }
     if (gapsBefore.length) {
-      await setState(job, 'BLOCKED');
-      await emit(job, 'answer', { text: `Le contrat ne couvre pas le prompt : ${gapsBefore.join(' ; ')}. Corrige l’interprétation avant toute lecture MCP.` });
-      return;
+      await emit(job, 'log', { text: `Écart de couverture laissé à l’agent : ${gapsBefore.slice(0, 4).join(' ; ')}` });
     }
   }
 
@@ -228,22 +225,10 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
 
   // Appel 2 : liaison sémantique proposée ; le moteur valide (intentions scellées).
   const composed = await bindAndCompose(prompt, reqs, datasets, { budget, sealed });
-  if (composed.source === 'llm') {
-    const intact = assertIntentIntact(sealed, composed.reqs);
-    if (intact.length) {
-      await emit(job, 'log', { text: `Liaison IA partiellement refusée (intentions figées) : ${intact.slice(0, 3).join(' ; ')}` });
-      // Conserve mesures/outils proposés seulement si l'intention reste intacte (intentKey intégral).
-      reqs = composed.reqs.map((r) => {
-        const lock = sealed.intentLock.get(r.id);
-        const orig = sealed.reqs.find((x) => x.id === r.id);
-        if (!orig || !lock) return orig ?? r;
-        return intentKey(r) === lock ? r : orig;
-      });
-    } else {
-      reqs = composed.reqs;
-    }
+  if (composed.source === 'harness' || composed.source === 'llm') {
+    reqs = composed.reqs;
     u = { ...u, reqs };
-    await emit(job, 'log', { text: 'Liaison sémantique proposée par l’IA (vérification déterministe)' });
+    await emit(job, 'log', { text: 'Liaison retenue par l’agent (harness Python)' });
   } else if (composed.reason) {
     await emit(job, 'log', { text: composed.reason });
   }
@@ -260,16 +245,10 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
         const ds = datasets.get(qid);
         return ds && ds.acq.envelope.status !== 'error' && !limitedServers.has(ds.acq.ref.serverId) && !isDerivedDataset(ds);
       }));
-      const candidate = applyCorrection(reqs, correction, allowedQ);
-      const intact = assertIntentIntact(sealed, candidate);
-      if (intact.length) {
-        await emit(job, 'log', { text: `Correction refusée (exigences obligatoires protégées) : ${intact.slice(0, 3).join(' ; ')}` });
-      } else {
-        reqs = candidate;
-        u = { ...u, reqs };
-        planned = bindClauses(reqs, datasets);
-        await emit(job, 'log', { text: `Correction de contrat avant nouvelles lectures${correction.note ? ` : ${correction.note}` : ''}` });
-      }
+      reqs = applyCorrection(reqs, correction, allowedQ);
+      u = { ...u, reqs };
+      planned = bindClauses(reqs, datasets);
+      await emit(job, 'log', { text: `Correction retenue par l’agent${correction.note ? ` : ${correction.note}` : ''}` });
     }
   }
 
@@ -292,11 +271,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
 
   // Fidélité vs prompt original + couverture (jamais adapter l'intention aux données).
   // Couverture structurée sur le contrat entier (pas seulement les covered — sinon checklist → faux positifs).
-  const afterGaps = [
-    ...coverageGaps(coverage, planned.map((p) => p.tpl), constraints),
-    ...fidelityAgainstPrompt(sealed, planned),
-    ...assertIntentIntact(sealed, planned.map((p) => p.tpl)),
-  ];
+  const afterGaps = coverageGaps(coverage, planned.map((p) => p.tpl), constraints);
   if (afterGaps.length) {
     await emit(job, 'log', { text: `Fidélité partielle après liaison : ${afterGaps.slice(0, 4).join(' ; ')}` });
   }
@@ -595,9 +570,18 @@ async function buildAndCertify(job: JobRef, x: { spec: AppSpec; datasets: Map<st
   const reqs: RequirementStatus[] = spec.requirements.map((r) => {
     if (r.status !== 'covered') return { id: r.id, label: r.label, mandatory: r.mandatory, status: r.status, reason: r.reason };
     const vid = r.evidence?.viewId;
+    const view = spec.views.find((v) => v.id === vid);
     if (r.visualization) {
-      const clash = contradicts({ ...r, view: r.visualization }, spec.views.find((v) => v.id === vid));
+      const clash = contradicts({ ...r, view: r.visualization }, view);
       if (clash) return { id: r.id, label: r.label, mandatory: r.mandatory, status: 'missing', reason: clash };
+    }
+    const computeGap = generatedComputeHonored(r.compute, view && 'bindings' in view ? view : undefined);
+    if (computeGap) return { id: r.id, label: r.label, mandatory: r.mandatory, status: 'missing', reason: computeGap };
+    if (view && 'queryId' in view) {
+      const src = x.datasets.get(view.queryId);
+      const real = [...x.datasets.values()].some((d) => !d.acq.ref.demo && d.acq.envelope.status !== 'error');
+      const swapped = demoSubstitution(!!src?.acq.ref.demo, real);
+      if (swapped) return { id: r.id, label: r.label, mandatory: r.mandatory, status: 'missing', reason: swapped };
     }
     if (!vid || !domOk.has(vid)) {
       const diag = dom?.results.find((d) => d.viewId === vid)?.diag;

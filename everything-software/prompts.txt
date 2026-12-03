@@ -1,0 +1,3 @@
+Un tableau de bord d'activité du dépôt open source facebook/react, à partir du MCP GitHub, en lecture seule. En haut, quatre indicateurs : issues ouvertes, pull requests ouvertes, pull requests fusionnées sur les 30 derniers jours et nombre de contributeurs actifs. En dessous, une courbe des issues ouvertes et fermées par semaine sur 3 mois, et un graphique en barres des 10 contributeurs les plus actifs. À droite, un tableau des dernières pull requests avec le titre, l'auteur, le statut, les labels et la date, triable par colonne et filtrable par statut. Ajoute un sélecteur pour changer de dépôt
+
+

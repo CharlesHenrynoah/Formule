@@ -62,13 +62,46 @@ const STOP = new Set(['cree', 'creer', 'construis', 'interface', 'console', 'app
 
 /** Serveurs que la demande nomme (identifiant ou nom affiché). Le serveur de fichiers joints n'est pas un périmètre. */
 export function namedServerIds(prompt: string, catalog: CatalogServer[]): string[] {
+  return requestedSources(prompt, catalog).filter((s) => s.available).map((s) => s.serverId);
+}
+
+/** La demande cite une source, qu'elle soit joignable ou non. */
+export function requestedSources(prompt: string, catalog: CatalogServer[]): { serverId: string; name: string; available: boolean; demo: boolean }[] {
   const pn = norm(prompt);
   return catalog.filter((s) => {
-    if (s.status !== 'connected' || s.serverId === 'fichiers') return false;
+    if (s.serverId === 'fichiers') return false;
     if (s.serverId.length > 2 && pn.includes(norm(s.serverId))) return true;
     const words = norm(s.name.replace(/\(.*?\)/g, '')).split(/[^a-z0-9]+/).filter((w) => w.length > 3);
     return words.length > 0 && words.every((w) => pn.includes(w));
-  }).map((s) => s.serverId);
+  }).map((s) => ({ serverId: s.serverId, name: s.name, available: s.status === 'connected', demo: s.demo }));
+}
+
+export function allowsDemoSource(prompt: string): boolean {
+  return /\b(démo|demo|factice|exemple\s+simulé)\b/i.test(prompt);
+}
+
+/**
+ * Périmètre de lecture. Une source nommée et coupée n'est pas remplacée.
+ * Une source de démonstration n'entre pas tant qu'une source réelle est connectée, sauf demande explicite.
+ */
+export function scopeSources(prompt: string, catalog: CatalogServer[]): { scoped: CatalogServer[]; suspended: string[]; named: boolean; blocked?: string } {
+  const requested = requestedSources(prompt, catalog);
+  const allowDemo = allowsDemoSource(prompt);
+  const real = catalog.some((s) => s.status === 'connected' && !s.demo && s.serverId !== 'fichiers');
+  if (requested.length) {
+    const down = requested.filter((s) => !s.available);
+    const up = new Set(requested.filter((s) => s.available).map((s) => s.serverId));
+    const scoped = catalog.filter((s) => up.has(s.serverId));
+    if (!scoped.length) {
+      return {
+        scoped: [], named: true, suspended: down.map((s) => s.name),
+        blocked: `Source demandée indisponible : ${down.map((s) => s.name).join(', ')}. Aucune autre source n'est substituée.`,
+      };
+    }
+    return { scoped, named: true, suspended: down.map((s) => s.name) };
+  }
+  const scoped = catalog.filter((s) => s.status === 'connected' && s.serverId !== 'fichiers' && (allowDemo || !s.demo || !real));
+  return { scoped, named: false, suspended: [] };
 }
 
 /**

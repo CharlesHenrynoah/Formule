@@ -1,0 +1,12 @@
+[project]
+name = "formule-harness"
+version = "0.1.0"
+description = "Agent Formule — Strands harness (Python). Le front reste JavaScript."
+requires-python = ">=3.10"
+dependencies = [
+  "strands-harness[openai]>=0.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["formule_harness*"]

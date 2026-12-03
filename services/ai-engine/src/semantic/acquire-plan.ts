@@ -18,6 +18,15 @@ export type AcquisitionHints = {
 
 const isDocs = (name: string) => /search_docs|documentation|readme|^docs?$/i.test(name);
 
+/** Un indice ne retient un outil que par son nom, pas par une phrase qui le contiendrait. */
+export function hintMatches(toolName: string, hint: string): boolean {
+  const t = norm(toolName);
+  const h = norm(hint);
+  if (h.length < 3 || t.length < 3) return false;
+  if (t === h) return true;
+  return t.split(/[^a-z0-9]+/).some((part) => part.length >= 4 && part === h);
+}
+
 /** Forme de lecture attendue pour une exigence — inter-MCP, pilotée par la vue. */
 export function reqDataShape(req: ReqTemplate): DataShape {
   const view = String(req.visualization ?? req.view ?? '');
@@ -47,6 +56,8 @@ export async function planAcquisitions(
   budget?: McpBudget,
 ): Promise<{ planned: PlannedAcquisition[]; unresolved: string[] }> {
   const allowDocs = wantsDocumentation(prompt, reqs);
+  const realConnected = catalog.some((s) => !s.demo && s.status === 'connected' && s.serverId !== 'fichiers');
+  const accept = (ref: ToolRef) => ref.tool.permission === 'read' && (ref.demo ? !realConnected : true);
   const preamble = prompt.split(/\n\s*(?:#{1,4}\s*)?(?:\*\*)?(?:\d{1,2}[.)]\s+|[-•*]\s+)/)[0].trim();
   const global = preamble.length < 500 && preamble !== prompt ? preamble : '';
   const packed = await packReads(catalog, global || prompt);
@@ -143,7 +154,7 @@ export async function planAcquisitions(
       ].filter(Boolean).join('\n');
       const hinted = hintNames.length
         ? catalog.flatMap((s) => s.tools
-          .filter((t) => t.permission === 'read' && hintNames.some((h) => norm(t.name) === h || norm(t.name).includes(h) || h.includes(norm(t.name))))
+          .filter((t) => t.permission === 'read' && hintNames.some((h) => hintMatches(t.name, h)))
           .filter((t) => groupAllowsDocs || !isDocs(t.name))
           .map((tool) => ({ serverId: s.serverId, serverName: s.name, demo: s.demo, tool })))
         : [];
@@ -156,7 +167,7 @@ export async function planAcquisitions(
       const tried = new Set<string>();
       for (const ref of ranked) {
         const id = `${ref.serverId}__${ref.tool.name}`;
-        if (tried.has(id) || ref.tool.permission !== 'read') continue;
+        if (tried.has(id) || !accept(ref)) continue;
         tried.add(id);
         const { args, missing } = await tryResolve(ref, local, seed, shape);
         if (missing.length) {
@@ -188,7 +199,7 @@ export async function planAcquisitions(
     for (const entity of entities) {
       const hintNames = (hints.toolHints?.get(req.id) ?? req.tool.filter((t) => t !== '*')).map(norm);
       const hinted = hintNames.length
-        ? catalog.flatMap((s) => s.tools.filter((t) => t.permission === 'read' && !isDocs(t.name) && hintNames.some((h) => norm(t.name) === h || norm(t.name).includes(h) || h.includes(norm(t.name)))).map((tool) => ({ serverId: s.serverId, serverName: s.name, demo: s.demo, tool })))
+        ? catalog.flatMap((s) => s.tools.filter((t) => t.permission === 'read' && !isDocs(t.name) && hintNames.some((h) => hintMatches(t.name, h))).map((tool) => ({ serverId: s.serverId, serverName: s.name, demo: s.demo, tool })))
         : [];
       const ranked = [
         ...hinted,
@@ -208,7 +219,7 @@ export async function planAcquisitions(
       let ok = false;
       for (const ref of ranked) {
         const id = `${ref.serverId}__${ref.tool.name}`;
-        if (tried.has(id) || ref.tool.permission !== 'read') continue;
+        if (tried.has(id) || !accept(ref)) continue;
         tried.add(id);
         const { args, missing } = await tryResolve(ref, [local, entity].filter(Boolean).join('\n'), seed, shape);
         if (missing.length) {
@@ -223,17 +234,6 @@ export async function planAcquisitions(
       if (!ok && entities.length === 1 && unresolved.length < 8) unresolved.push(`${req.id} : aucune lecture autorisée compatible`);
     }
     if (!anyOk && entities.length > 1 && unresolved.length < 8) unresolved.push(`${req.id} : décomposition multi-entités sans lecture compatible`);
-  }
-
-  if (!planned.length && !excluded.size) {
-    for (const ref of (packed.length ? packed : rankTools(catalog, prompt, fileIds)).slice(0, 2)) {
-      if (ref.tool.permission !== 'read' || isDocs(ref.tool.name)) continue;
-      const { args, missing } = Object.keys(ref.tool.inputSchema?.properties ?? {}).length
-        ? await resolveArgs(ref, prompt, catalog)
-        : { args: {}, missing: [] as string[] };
-      if (missing.length) continue;
-      add(ref, args, ['*']);
-    }
   }
 
   return { planned, unresolved };

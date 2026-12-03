@@ -5,12 +5,12 @@
  */
 import { fenceUntrusted, getCollection, getPath } from '@formule/contracts';
 import { z } from 'zod';
-import { llm } from '../llm.js';
+import { lastLlmDiagnostic, llm, llmFailureText, llmRetryable } from '../llm.js';
 import type { CatalogServer } from '../discovery/catalog.js';
 import { AGGS, VIEW_KINDS, norm, type ClauseFilter, type ReqTemplate, type Understanding, type ViewKind } from './lexicon.js';
 import { capRequirements, freezeReqs, resolvePeriodFields } from './analytical.js';
 import {
-  exactFieldMatch, filterForbiddenDrops, LlmBudget, sealContract, separateNonAnalytical,
+  filterForbiddenDrops, LlmBudget, sealContract, separateNonAnalytical,
   structuredCoverageGaps,
   type ContractConstraints, type SealedContract,
 } from './contract-guard.js';
@@ -124,6 +124,7 @@ const ReqSchema = z.object({
   }, z.number().int().min(1).max(50).optional()),
   order: OrderEnum,
   covers: asStringArray(6, 120),
+  compute: z.preprocess((v) => (typeof v === 'string' ? v.slice(0, 4000) : undefined), z.string().min(12).max(4000).optional()),
   /** Plan d'opérateurs déclaratif (FILTER…NORMALIZE) — indépendant du graphique. */
   pipeline: z.preprocess((v) => {
     if (v == null || typeof v !== 'object' || Array.isArray(v)) return undefined;
@@ -285,7 +286,8 @@ population?:string, period?:string, grain?:string, unit?:string, transform?:"bas
 filters?:[{field:string[],op:"eq"|"neq"|"current_month"|"gt"|"lt"|"gte"|"lte"|"in"|"between",value?:string|number|array de strings/nombres}],
 toolHints?:string[], argHints?:objet de valeurs string/number/boolean, certainty?:"certain"|"hypothesis",
 section?:string, limit?:entier 1..50, order?:"asc"|"desc", covers?:string[],
-pipeline?:{source:{collection:string},steps:{op:"FILTER"|"COUNT"|"SUM"|"AVG"|"RATIO"|"SORT"|"LIMIT"|"GROUP"|"JOIN"|"NORMALIZE",...}[]}}.
+pipeline?:{source:{collection:string},steps:{op:"FILTER"|"COUNT"|"SUM"|"AVG"|"RATIO"|"SORT"|"LIMIT"|"GROUP"|"JOIN"|"NORMALIZE",...}[]},
+compute?:string — fonction pure synchrone « function nom(rows){ ... } » quand le résultat n'est pas un champ déjà présent. Retour selon la vue : nombre ou {value} pour un kpi, [{name,value}] pour barres ou donut, [{t,v}] pour une courbe ou une simulation. Aucun accès réseau, fichier ou global.}.
 acquisitions facultatif (0..40 objets) : {id:string, purpose?:string, entity?:string, forRequirementIds:string[] non vide,
 toolHints?:string[], argHints?:objet de valeurs string/number/boolean, dataNotDocs?:boolean}.
 Tip : coverage[] = intentions analytiques uniquement (KPI, tableaux, courbes, mesures). Titre / design / layout / refresh / chrome UI → constraints (global|design|interactions), jamais coverage ni gaps MCP.
@@ -352,8 +354,22 @@ export async function interpretAndPlan(prompt: string, catalog: CatalogServer[],
     { role: 'system' as const, content: CALL_A_SYSTEM + '\n\n' + INTERPRET_FORMAT },
     { role: 'user' as const, content: `Consigne originale (ne la découpe pas lexicalement) :\n${fenceUntrusted('demande', prompt, 7000)}\n\nCatalogue (kind=docs | data) :\n${fenceUntrusted('outils', JSON.stringify(tools), 5000)}` },
   ];
-  const raw = await llm.json<unknown>(messages, 60_000).catch(() => null);
-  if (raw == null) return unavailable('Aucune réponse JSON exploitable du LLM (disponibilité, quota ou format à vérifier).', base);
+  let raw = await llm.json<unknown>(messages, 60_000).catch(() => null);
+  const firstDiag = lastLlmDiagnostic();
+  if (raw == null && llmRetryable(firstDiag) && (!options?.budget || options.budget.take())) {
+    const repairHint = firstDiag?.excerpt
+      ? `\nSortie précédente, à réécrire en JSON valide et plus court :\n${fenceUntrusted('sortie', firstDiag.excerpt, 1500)}`
+      : '';
+    console.warn(`[ai-engine] interprétation : nouvel essai en effort low après ${firstDiag?.outcome ?? 'échec'}`);
+    raw = await llm.json<unknown>([
+      ...messages,
+      { role: 'user', content: `L'appel précédent n'a pas fourni de contrat exploitable (${firstDiag?.outcome ?? 'échec'}). Renvoie uniquement le contrat JSON, plus court si besoin, en conservant les intentions explicites.${repairHint}` },
+    ], 60_000, { reasoningEffort: 'low' }).catch(() => null);
+    if (raw == null) {
+      return unavailable(`${llmFailureText(firstDiag)} Nouvel essai en effort low : ${llmFailureText(lastLlmDiagnostic())} Aucune acquisition MCP n’a été lancée.`, base);
+    }
+  }
+  if (raw == null) return unavailable(`${llmFailureText(lastLlmDiagnostic())} Aucune acquisition MCP n’a été lancée.`, base);
 
   const parsed = await validateInterpretation(raw, async (issues) => {
     if (options?.budget && !options.budget.take()) return null;
@@ -464,6 +480,7 @@ function aiReqToTpl(r: z.infer<typeof ReqSchema>, index: number, design?: string
     entities, population: r.population, period, measureWindow, grain: r.grain, unit: r.unit,
     transform: r.transform, limit: r.limit, order: r.order, section: r.section, design, covers,
     pipeline: r.pipeline as ReqTemplate['pipeline'],
+    compute: r.compute,
     label_: view === 'ranking' || view === 'donut' || view === 'bars' || view === 'table' ? ['nom', 'name', 'libelle', 'categorie', 'symbol', 'id'] : undefined,
     dimensions: view === 'ranking' || view === 'donut' || view === 'bars' || view === 'table' ? ['nom', 'name', 'libelle', 'categorie', 'symbol'] : undefined,
     acceptance: [
@@ -486,18 +503,60 @@ export function coverageGaps(coverage: string[], reqs: ReqTemplate[], constraint
   return structuredCoverageGaps(coverage, reqs, constraints);
 }
 
-/** Appel 2 : liaison sémantique proposée ; le moteur valide ensuite (intentions scellées immuables). */
+/** Décision de liaison du harness Python. On applique le choix de l'agent, sans veto de schéma. */
+async function askHarness(prompt: string, reqs: ReqTemplate[], catalogue: unknown[]): Promise<{ bindings: { requirementId?: string; queryId?: string; measure?: string }[] } | null> {
+  const base = process.env.FORMULE_HARNESS_URL ?? 'http://127.0.0.1:4007';
+  try {
+    const res = await fetch(`${base.replace(/\/$/, '')}/bind`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        prompt,
+        requirements: reqs.map((r) => ({
+          id: r.id, label: r.label, view: r.view, operation: r.operation ?? r.agg,
+          measures: r.measures ?? r.measure, entities: r.entities, population: r.population, period: r.period,
+        })),
+        datasets: catalogue,
+      }),
+      signal: AbortSignal.timeout(90_000),
+    });
+    if (!res.ok) return null;
+    const body = await res.json() as { bindings?: { requirementId?: string; queryId?: string; measure?: string }[] };
+    return Array.isArray(body?.bindings) ? { bindings: body.bindings } : null;
+  } catch (e) {
+    console.warn('[ai-engine] harness :', (e as Error).message?.slice(0, 160));
+    return null;
+  }
+}
+
+function applyAgentBindings(reqs: ReqTemplate[], datasets: Map<string, Dataset>, bindings: { requirementId?: string; queryId?: string; measure?: string }[]): ReqTemplate[] {
+  const byId = new Map(bindings.filter((b) => b.requirementId).map((b) => [b.requirementId!, b]));
+  const known = new Set(datasets.keys());
+  return reqs.map((r) => {
+    const b = byId.get(r.id);
+    if (!b) return r;
+    const qid = b.queryId && known.has(b.queryId) ? b.queryId : undefined;
+    const ds = qid ? datasets.get(qid) : undefined;
+    const measures = b.measure
+      ? [...new Set([b.measure, ...(r.measures ?? r.measure ?? [])])]
+      : r.measures ?? r.measure;
+    const tool = ds ? [ds.acq.queryId, norm(ds.acq.ref.tool.name)] : r.tool;
+    return Object.freeze({ ...r, measure: measures, measures, tool }) as ReqTemplate;
+  });
+}
+
+/** Appel 2 : le harness Python lie. Pas de vérification déterministe de remplacement. */
 export async function bindAndCompose(
   prompt: string,
   reqs: ReqTemplate[],
   datasets: Map<string, Dataset>,
   opts?: { budget?: LlmBudget; sealed?: SealedContract },
-): Promise<{ reqs: ReqTemplate[]; source: 'llm' | 'skipped'; reason?: string }> {
+): Promise<{ reqs: ReqTemplate[]; source: 'harness' | 'llm' | 'skipped'; reason?: string }> {
   if (llm.name === 'mock' || !reqs.length || !datasets.size) {
-    return { reqs, source: 'skipped', reason: 'liaison IA non disponible — validation déterministe seule' };
+    return { reqs, source: 'skipped', reason: 'harness non appelé (mode démo ou sans lecture)' };
   }
   if (opts?.budget && !opts.budget.take()) {
-    return { reqs, source: 'skipped', reason: 'budget LLM épuisé — liaison déterministe seule' };
+    return { reqs, source: 'skipped', reason: 'budget d’agent épuisé' };
   }
 
   const catalogue = [...datasets.entries()].flatMap(([qid, ds]) => {
@@ -511,69 +570,10 @@ export async function bindAndCompose(
   });
   if (!catalogue.length) return { reqs, source: 'skipped', reason: 'aucune donnée exploitable pour liaison' };
 
-  const t0 = Date.now();
-  const raw = await llm.json<unknown>([
-    { role: 'system', content: `Tu liais un contrat analytique à des données MCP déjà lues.
-Sens métier des champs, pas ressemblance lexicale. Respecte entities, population, period, limit, transform.
-Ne change PAS visualization/operation/entities/period/population/transform — seulement queryId + measure exacte.
-Omets les champs absents (ne mets pas null). unsatisfied=true + reason si impossible. JSON uniquement.` },
-    { role: 'user', content: `Consigne : ${fenceUntrusted('demande', prompt, 3000)}
-Exigences : ${JSON.stringify(reqs.map((r) => ({ id: r.id, label: r.label, view: r.view, operation: r.operation ?? r.agg, measures: r.measures ?? r.measure, entities: r.entities, population: r.population, period: r.period, unit: r.unit, transform: r.transform, limit: r.limit, filters: r.filters ?? r.where })))}
-Données : ${fenceUntrusted('donnees', JSON.stringify(catalogue), 8000)}
-Schéma : {"bindings":[{"requirementId":"…","queryId":"…","measure":"path.exact?"}],"layout?":[…]}` },
-  ], 60_000).catch((e) => {
-    console.warn(`[ai-engine] liaison LLM échec réseau (${Date.now() - t0}ms) :`, (e as Error).message?.slice?.(0, 120));
-    return null;
-  });
-
-  if (raw == null) {
-    return { reqs, source: 'skipped', reason: `liaison IA sans JSON (${Date.now() - t0}ms) — validation déterministe seule` };
-  }
-  const parsed = BindComposeSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`).join(' ; ');
-    console.warn(`[ai-engine] liaison IA refusée (${Date.now() - t0}ms) : ${issues}`);
-    return { reqs, source: 'skipped', reason: `liaison IA invalide (${issues}) — validation déterministe seule` };
-  }
-
-  const byId = new Map(parsed.data.bindings.map((b) => [b.requirementId, b]));
-  const layout = new Map((parsed.data.layout ?? []).map((l) => [l.requirementId, l]));
-  const knownQ = new Set(datasets.keys());
-
-  const next = reqs.map((r) => {
-    const b = byId.get(r.id);
-    if (!b) return r;
-    if (b.unsatisfied) return { ...r, acceptance: `${r.acceptance ?? ''} · IA: ${b.reason ?? 'insatisfaite'}`.slice(0, 300) };
-    const ds = b.queryId && knownQ.has(b.queryId) ? datasets.get(b.queryId) : undefined;
-    // Liaison exacte : path égal ou suffixe `.field` — jamais includes flou / pop stem.
-    const measureOk = b.measure && ds
-      ? ds.fields.some((f) => exactFieldMatch(f.rel, b.measure!))
-      : false;
-    const measures = measureOk && b.measure
-      ? [...new Set([b.measure, ...(r.measures ?? r.measure ?? [])])]
-      : r.measures ?? r.measure;
-    // Intentions scellées : view / op / transform / limit restent ceux du contrat.
-    const section = layout.get(r.id)?.section ?? b.section ?? r.section;
-    const tool = b.queryId && ds ? [ds.acq.queryId, norm(ds.acq.ref.tool.name)] : r.tool;
-    const filters = (b.filters as ClauseFilter[] | undefined) ?? r.filters ?? r.where;
-    return Object.freeze({
-      ...r,
-      view: r.visualization ?? r.view,
-      visualization: r.visualization ?? r.view,
-      operation: r.operation ?? r.agg,
-      agg: r.operation ?? r.agg,
-      measure: measures, measures, filters, where: filters, tool, section,
-      transform: r.transform,
-      limit: r.limit,
-      entities: r.entities,
-      population: r.population,
-      period: r.period,
-      label_: b.label && measureOk ? [norm(b.label)] : r.label_,
-    }) as ReqTemplate;
-  });
-
-  void opts?.sealed; // empreinte consultée côté orchestrateur via assertIntentIntact
-  return { reqs: freezeReqs(next), source: 'llm' };
+  const decided = await askHarness(prompt, reqs, catalogue);
+  if (!decided) return { reqs, source: 'skipped', reason: 'harness Python indisponible — pas de vérification déterministe de remplacement' };
+  void opts?.sealed;
+  return { reqs: freezeReqs(applyAgentBindings(reqs, datasets, decided.bindings)), source: 'harness' };
 }
 
 /** Correction ciblée : prioritairement le contrat, pas de nouvel MCP ici. */
