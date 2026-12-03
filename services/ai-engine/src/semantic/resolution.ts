@@ -7,12 +7,13 @@
 export type Decision =
   | { action: 'acquire'; objectiveId: string; toolHints: string[]; purpose: string; needs: string[] }
   | { action: 'compute'; objectiveId: string; source: string; expect: 'scalar' | 'groups' | 'series' | 'matrix' | 'rows'; needs: string[] }
+  | { action: 'design'; objectiveId: string; view: string; queryId: string; source?: string; measure?: string; needs: string[] }
   | { action: 'assemble' }
   | { action: 'stop'; reason: string };
 
 export interface DepNode {
   id: string;
-  kind: 'objective' | 'data' | 'compute';
+  kind: 'objective' | 'data' | 'compute' | 'pattern';
   needs: string[];
   status: 'pending' | 'ready' | 'failed';
   detail?: string;
@@ -25,6 +26,7 @@ export interface ResolutionView {
 }
 
 const EXPECTS = new Set(['scalar', 'groups', 'series', 'matrix', 'rows']);
+const VIEWS = new Set(['kpi', 'line', 'table', 'ranking', 'simulation', 'bars', 'donut', 'histogram', 'scatter', 'heatmap', 'note']);
 const FORBIDDEN = /\b(process|require|import|fetch|eval|Function|globalThis|window|document)\b/;
 
 export function parseDecision(raw: unknown): Decision | null {
@@ -46,6 +48,15 @@ export function parseDecision(raw: unknown): Decision | null {
     const expect = (EXPECTS.has(String(o.expect)) ? String(o.expect) : 'rows') as 'scalar' | 'groups' | 'series' | 'matrix' | 'rows';
     return { action, objectiveId, source, expect, needs };
   }
+  if (action === 'design') {
+    const view = typeof o.view === 'string' ? o.view : '';
+    const queryId = typeof o.queryId === 'string' ? o.queryId : '';
+    if (!VIEWS.has(view) || !queryId) return null;
+    const source = typeof o.source === 'string' ? o.source.trim() : undefined;
+    if (source && (source.length < 12 || source.length > 4000 || FORBIDDEN.test(source))) return null;
+    const measure = typeof o.measure === 'string' ? o.measure.slice(0, 80) : undefined;
+    return { action, objectiveId, view, queryId, source, measure, needs };
+  }
   return null;
 }
 
@@ -59,6 +70,7 @@ export interface SteerResult {
   steps: number;
   toolHints: Map<string, string[]>;
   compute: Map<string, string>;
+  patterns: Map<string, { view: string; queryId: string; source?: string; measure?: string }>;
 }
 
 export async function steerResolution(input: {
@@ -66,12 +78,16 @@ export async function steerResolution(input: {
   decide: (state: ResolutionView) => Promise<unknown>;
   onAcquire: (decision: Extract<Decision, { action: 'acquire' }>) => Promise<{ ok: boolean; detail: string }>;
   onCompute: (decision: Extract<Decision, { action: 'compute' }>) => Promise<{ ok: boolean; detail: string }>;
+  onDesign?: (decision: Extract<Decision, { action: 'design' }>) => Promise<{ ok: boolean; detail: string }>;
+  /** Refus : la boucle continue, l'agent peut relire ou changer de patron. */
+  onAssemble?: () => Promise<{ ok: boolean; detail: string }>;
   maxSteps?: number;
 }): Promise<SteerResult> {
   const graph: DepNode[] = input.objectives.map((o) => ({ id: o.id, kind: 'objective', needs: [], status: 'pending' }));
   const notes: string[] = [];
   const toolHints = new Map<string, string[]>();
   const compute = new Map<string, string>();
+  const patterns = new Map<string, { view: string; queryId: string; source?: string; measure?: string }>();
   const max = input.maxSteps ?? 3;
   let steps = 0;
   while (steps < max) {
@@ -87,7 +103,9 @@ export async function steerResolution(input: {
       break;
     }
     if (decision.action === 'assemble') {
-      notes.push('assemblage demandé');
+      const gate = input.onAssemble ? await input.onAssemble() : { ok: true, detail: 'assemblage demandé' };
+      notes.push(gate.detail);
+      if (!gate.ok) continue;
       break;
     }
     const waiting = unmet(graph, decision.needs);
@@ -100,15 +118,34 @@ export async function steerResolution(input: {
       continue;
     }
     if (decision.action === 'acquire') {
-      const node: DepNode = { id: `data:${decision.objectiveId}`, kind: 'data', needs: decision.needs, status: 'pending' };
+      const id = `data:${decision.objectiveId}`;
+      let node = graph.find((n) => n.id === id && n.kind === 'data');
+      if (!node) {
+        node = { id, kind: 'data', needs: decision.needs, status: 'pending' };
+        graph.push(node);
+      }
       const result = await input.onAcquire(decision);
       node.status = result.ok ? 'ready' : 'failed';
       node.detail = result.detail;
-      graph.push(node);
+      node.needs = decision.needs;
       const goal = graph.find((n) => n.id === decision.objectiveId);
       if (goal && !goal.needs.includes(node.id)) goal.needs.push(node.id);
       notes.push(result.detail);
       if (result.ok && decision.toolHints.length) toolHints.set(decision.objectiveId, decision.toolHints);
+      continue;
+    }
+    if (decision.action === 'design') {
+      const data = graph.find((n) => n.id === `data:${decision.objectiveId}` && n.kind === 'data' && n.status === 'ready');
+      if (!data) {
+        notes.push(`patron refusé : aucune lecture réalisée pour ${decision.objectiveId}`);
+        continue;
+      }
+      const result = input.onDesign
+        ? await input.onDesign(decision)
+        : { ok: true, detail: `patron ${decision.view} sur ${decision.queryId}` };
+      graph.push({ id: `pattern:${decision.objectiveId}:${steps}`, kind: 'pattern', needs: [`data:${decision.objectiveId}`, ...decision.needs], status: result.ok ? 'ready' : 'failed', detail: result.detail });
+      notes.push(result.detail);
+      if (result.ok) patterns.set(decision.objectiveId, { view: decision.view, queryId: decision.queryId, source: decision.source, measure: decision.measure });
       continue;
     }
     const result = await input.onCompute(decision);
@@ -116,5 +153,5 @@ export async function steerResolution(input: {
     notes.push(result.detail);
     if (result.ok) compute.set(decision.objectiveId, decision.source);
   }
-  return { graph, notes, steps, toolHints, compute };
+  return { graph, notes, steps, toolHints, compute, patterns };
 }

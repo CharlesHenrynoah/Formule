@@ -14,6 +14,11 @@ export type AcquisitionHints = {
   argHints?: Map<string, Record<string, unknown>>;
   /** Groupes IA : mutualisation + décomposition multi-entités. */
   groups?: AcquisitionGroup[];
+  /**
+   * `view` : la vue déjà choisie oriente série/liste.
+   * `intention` : seul le texte de l'objectif oriente. La vue ne choisit pas la source.
+   */
+  shapeMode?: 'view' | 'intention';
 };
 
 const isDocs = (name: string) => /search_docs|documentation|readme|^docs?$/i.test(name);
@@ -27,11 +32,11 @@ export function hintMatches(toolName: string, hint: string): boolean {
   return t.split(/[^a-z0-9]+/).some((part) => part.length >= 4 && part === h);
 }
 
-/** Forme de lecture attendue pour une exigence — inter-MCP, pilotée par la vue. */
-export function reqDataShape(req: ReqTemplate): DataShape {
+/** Forme de lecture attendue. En mode intention, la vue n'entre pas dans le choix. */
+export function reqDataShape(req: ReqTemplate, mode: 'view' | 'intention' = 'view'): DataShape {
   const view = String(req.visualization ?? req.view ?? '');
   const blob = [req.label, req.population, req.period, req.measureWindow, ...(req.entities ?? []), ...(req.measures ?? req.measure ?? [])].filter(Boolean).join(' ');
-  return inferDataShape(blob, view);
+  return inferDataShape(blob, mode === 'intention' ? undefined : view);
 }
 
 /**
@@ -125,7 +130,7 @@ export async function planAcquisitions(
     const byShape = new Map<DataShape, string[]>();
     for (const id of reqIds) {
       const r = reqs.find((x) => x.id === id)!;
-      const sh = reqDataShape(r);
+      const sh = reqDataShape(r, hints.shapeMode ?? 'view');
       const list = byShape.get(sh) ?? [];
       list.push(id);
       byShape.set(sh, list);
@@ -185,7 +190,7 @@ export async function planAcquisitions(
   for (const req of reqs) {
     if (req.view === 'note' || covered.has(req.id)) continue;
     // Toutes les exigences du contrat restent planifiées (pipeline inclus), même si la lecture échouera plus tard → status unavailable.
-    const shape = reqDataShape(req);
+    const shape = reqDataShape(req, hints.shapeMode ?? 'view');
     const ops = (req.pipeline?.steps ?? []).map((s) => s.op).join(' ');
     const text = [req.label, req.population, req.period, ...(req.entities ?? []), ...(req.measures ?? req.measure ?? []), ops].filter(Boolean).join(' ');
     const scopeText = (req.operation ?? req.agg) === 'ratio' && req.scopeSize != null

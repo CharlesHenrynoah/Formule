@@ -17,6 +17,7 @@ import {
 import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.js';
 import { isolateGenerated } from '../semantic/isolate.js';
 import { steerResolution } from '../semantic/resolution.js';
+import { applyPattern, buildMaterial, materialDigest, sufficiency } from '../semantic/material.js';
 import { isMultiSection } from '../semantic/sections.js';
 import { buildWorkspace, cleanupWorkspace, createWorkspace, shadcnAdd, writeWorkspaceFile } from './workspace.js';
 import { emit, setState, type JobRef } from './events.js';
@@ -177,7 +178,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   u = { ...draft.u, reqs };
   constraints = sealed.constraints;
   const coverage = [...sealed.coverage];
-  await emit(job, 'log', { text: `Contrat analytique scellé (${draft.source} · ${sealed.fingerprint}) : ${reqs.map((r) => `${r.label} [${r.visualization ?? r.view}${r.operation ?? r.agg ? ` ${r.operation ?? r.agg}` : ''}]`).join(' · ')}` });
+  await emit(job, 'log', { text: `Objectifs scellés (${draft.source} · ${sealed.fingerprint}) : ${reqs.map((r) => r.label).join(' · ')}. Les vues provisoires ne choisissent pas les lectures.` });
   if (constraints.design.length || constraints.interactions.length || constraints.reliability.length) {
     await emit(job, 'log', { text: `Contraintes conservées : ${[...constraints.design, ...constraints.interactions, ...constraints.reliability, ...constraints.global].slice(0, 8).join(' · ')}` });
   }
@@ -219,10 +220,15 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     return `${rowsOf(ds).length} ligne(s), champs ${fields || 'aucun'}, statut ${ds.acq.envelope.status}`;
   };
 
+  const intentionHints = { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions, shapeMode: 'intention' as const };
+  const started = Date.now();
   const steered = await steerResolution({
     objectives: reqs.map((r) => ({ id: r.id, label: r.label, acceptance: r.acceptance })),
-    maxSteps: 4,
-    decide: (state) => askAgentDecision(prompt, state.objectives, state.notes),
+    maxSteps: 6,
+    decide: (state) => {
+      if (Date.now() - started > 180_000) return Promise.resolve({ action: 'stop', reason: 'budget de durée atteint (180 s)' });
+      return askAgentDecision(prompt, state.objectives, [materialDigest(buildMaterial(datasets, acquiredFor)), ...state.notes]);
+    },
     onAcquire: async (d) => {
       const req = reqs.find((r) => r.id === d.objectiveId);
       if (!req) return { ok: false, detail: `objectif ${d.objectiveId} inconnu` };
@@ -233,7 +239,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
         [prompt, d.purpose].filter(Boolean).join('\n'),
         fileIds,
         attempted,
-        { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions },
+        intentionHints,
         mcp,
       );
       if (!one.length) return { ok: false, detail: why[0] ?? `aucune lecture réelle pour ${req.label}` };
@@ -276,13 +282,30 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
         return { ok: false, detail: `calcul refusé sur ${rows.length} ligne(s) : ${(e as Error).message}` };
       }
     },
+    onDesign: async (d) => {
+      const ds = datasets.get(d.queryId);
+      if (!ds || ds.acq.envelope.status === 'error') return { ok: false, detail: `patron refusé : ${d.queryId} n’est pas une lecture réalisée` };
+      const req = reqs.find((r) => r.id === d.objectiveId);
+      if (!req) return { ok: false, detail: 'objectif inconnu' };
+      if (d.measure && !ds.fields.some((f) => f.rel === d.measure)) return { ok: false, detail: `champ ${d.measure} absent de la lecture ${d.queryId}` };
+      reqs = reqs.map((r) => (r.id === req.id ? applyPattern(r, { view: d.view as ReqTemplate['view'], queryId: d.queryId, compute: d.source, measure: d.measure }) : r));
+      acquiredFor.set(req.id, d.queryId);
+      return { ok: true, detail: `patron ${d.view} posé sur ${ds.acq.ref.serverName} · ${ds.acq.ref.tool.name} (${rowsOf(ds).length} ligne(s))` };
+    },
+    onAssemble: async () => {
+      const gate = sufficiency(reqs, buildMaterial(datasets, acquiredFor));
+      if (!gate.ok) return { ok: false, detail: `matière insuffisante : ${gate.gaps.join(' ; ')}` };
+      return { ok: true, detail: 'matière suffisante, assemblage du patron' };
+    },
   });
   for (const [id, source] of steered.compute) {
     reqs = reqs.map((r) => (r.id === id ? { ...r, compute: source } : r));
   }
-  await emit(job, 'log', { text: `Parcours agent (${steered.steps}/4) : ${steered.notes.slice(0, 6).join(' · ') || 'aucune décision'}` });
+  await emit(job, 'log', { text: `Parcours agent (${steered.steps}/6, ${Math.round((Date.now() - started) / 1000)} s) : ${steered.notes.slice(0, 6).join(' · ') || 'aucune décision'}` });
+  if (steered.patterns.size) await emit(job, 'log', { text: `Patron posé après observation : ${[...steered.patterns.entries()].map(([id, p]) => `${id} → ${p.view} @ ${p.queryId}`).join(' · ')}` });
+  else await emit(job, 'log', { text: 'Aucun patron proposé après les lectures : les vues provisoires restent, liées seulement aux lectures réalisées.' });
 
-  const acqHints = { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions };
+  const acqHints = intentionHints;
   const still = reqs.filter((r) => r.view !== 'note' && !acquiredFor.has(r.id));
   if (!acqs.some((a) => a.envelope.status !== 'error')) {
     await emit(job, 'log', { text: 'Aucune lecture conduite par l’agent — le plan d’acquisition s’exécute une fois' });
