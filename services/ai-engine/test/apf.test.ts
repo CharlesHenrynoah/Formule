@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { diagnose, expectedPotential, fieldFromMission, normalizeWeights, observeAfter, orient, potential, type FieldView } from '../src/semantic/apf.js';
+import { confidence, diagnose, expectedPotential, fieldFromDuties, normalizeWeights, observeAfter, orient, potential, withProof, type FieldView } from '../src/semantic/apf.js';
+import { assignment, dutiesFor } from '../src/semantic/roles.js';
 
 const empty = (id: string): FieldView['objectives'][number] => ({ id, reads: [], satisfied: false });
 
@@ -64,12 +65,54 @@ describe('champ observé', () => {
     expect(diagnose([0.9, 0.4, 0.8, 0.3])).toBe('oscillation');
   });
 
-  it('deux missions produisent des champs différents, sans règle de métier', () => {
-    const a = fieldFromMission('suivre la fraîcheur des relevés quotidiens');
-    const b = fieldFromMission('réduire l écart entre les séries horaires');
-    expect(a.map((t) => t.id).join(' ')).not.toBe(b.map((t) => t.id).join(' '));
-    expect(a.some((t) => t.id === 'unsatisfied')).toBe(true);
-    expect([...a, ...b].some((t) => /finance|marketing|logistique/.test(t.id))).toBe(false);
+  it('deux formes de mission produisent des champs différents, sans lire les mots du prompt', () => {
+    const simple = dutiesFor({ objectives: 1, collections: 0, relations: 0, hasSimulation: false, hasPeriod: false, hasUnits: false });
+    const wide = dutiesFor({ objectives: 3, collections: 2, relations: 1, hasSimulation: true, hasPeriod: true, hasUnits: true });
+    const a = fieldFromDuties(simple);
+    const b = fieldFromDuties(wide);
+    expect(simple.map((d) => d.id)).not.toContain('forecast');
+    expect(wide.map((d) => d.id)).toContain('forecast');
+    expect(a.map((t) => t.id).sort().join(' ')).not.toBe(b.map((t) => t.id).sort().join(' '));
+    expect(assignment(wide).contexts).toBe(1);
+    expect(assignment(wide).duties.length).toBeGreaterThan(assignment(simple).duties.length);
+  });
+
+  it('estime la confiance d’après les lectures, pas avec une probabilité fixe', () => {
+    const useful = view([{ id: 'o1', reads: [{ id: 'q', ok: true, rows: 4, fields: 3 }], satisfied: false }]);
+    const failed = view([{ id: 'o1', reads: [{ id: 'q', ok: false, rows: 0, fields: 0 }, { id: 'q2', ok: false, rows: 0, fields: 0 }], satisfied: false }]);
+    expect(confidence(useful, 'acquire')).toBeGreaterThan(confidence(failed, 'acquire'));
+    expect(confidence(useful, 'acquire')).not.toBe(0.55);
+  });
+
+  it('une preuve ne satisfait pas une matière inexploitable', () => {
+    const thin = view([{ id: 'o1', reads: [{ id: 'q', ok: true, rows: 4, fields: 0 }], satisfied: false }]);
+    const rich = view([{ id: 'o1', reads: [{ id: 'q', ok: true, rows: 4, fields: 2 }], satisfied: false }]);
+    expect(withProof(thin, 'o1', true).objectives[0]!.satisfied).toBe(false);
+    expect(withProof(rich, 'o1', true).objectives[0]!.satisfied).toBe(true);
+    expect(potential(withProof(rich, 'o1', true))).toBeLessThan(potential(rich));
+  });
+
+  it('compare une trajectoire composée et rejette celle qui saute une étape interdite', () => {
+    const missing = view([empty('o1')]);
+    const blocked = orient(missing, [
+      { duty: 'Data Analyst', steps: [
+        { action: 'acquire', objectiveId: 'o1', toolHints: ['series'], purpose: 'historique', needs: [] },
+        { action: 'compute', objectiveId: 'o1', source: 'function somme(rows){ return rows.length }', expect: 'scalar', needs: [] },
+      ] },
+      { steps: [{ action: 'acquire', objectiveId: 'o1', toolHints: ['series'], purpose: 'historique', needs: [] }] },
+    ]);
+    expect(blocked.decision?.action).toBe('acquire');
+    expect(blocked.rest).toHaveLength(0);
+    const ready = view([{ id: 'o1', reads: [{ id: 'q', ok: true, rows: 3, fields: 2 }], satisfied: false }]);
+    const composed = orient(ready, [
+      { steps: [{ action: 'stop', reason: 'assez' }] },
+      { duty: 'Data Analyst', steps: [
+        { action: 'compute', objectiveId: 'o1', source: 'function somme(rows){ return rows.length }', expect: 'scalar', needs: [] },
+        { action: 'assemble' },
+      ] },
+    ]);
+    expect(composed.decision?.action).toBe('compute');
+    expect(composed.rest.map((s) => s.action)).toEqual(['assemble']);
   });
 
   it('un coefficient ne peut pas annuler l’insatisfaction', () => {

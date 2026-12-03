@@ -17,7 +17,8 @@ import {
 import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.js';
 import { isolateGenerated } from '../semantic/isolate.js';
 import { steerResolution } from '../semantic/resolution.js';
-import { exploitable, orient, potential, trajectoriesOf, type FieldView, type ReadState } from '../semantic/apf.js';
+import { expectedPotential, fieldFromDuties, orient, potential, trajectoriesOf, withProof, type FieldView, type ReadState } from '../semantic/apf.js';
+import { computePayload, dutiesFor } from '../semantic/roles.js';
 import { applyPattern, buildMaterial, materialDigest, sufficiency } from '../semantic/material.js';
 import { isMultiSection } from '../semantic/sections.js';
 import { buildWorkspace, cleanupWorkspace, createWorkspace, shadcnAdd, writeWorkspaceFile } from './workspace.js';
@@ -230,6 +231,8 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   const apfLog: string[] = [];
   let lastAction: string | null = null;
   let lastU: number | null = null;
+  let pending: ReturnType<typeof orient>['rest'] = [];
+  const proven = new Set<string>();
   const readState = (qid: string): ReadState => {
     const ds = datasets.get(qid);
     if (!ds || ds.acq.envelope.status === 'error') return { id: qid, ok: false, rows: 0, fields: 0 };
@@ -239,7 +242,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     objectives: reqs.filter((r) => r.view !== 'note' && r.mandatory).map((r) => ({
       id: r.id,
       reads: (acquiredFor.get(r.id) ?? []).map(readState),
-      satisfied: false,
+      satisfied: proven.has(r.id),
     })),
     steps: apfLog.length,
     maxSteps: 8,
@@ -252,8 +255,35 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     decide: async (state) => {
       if (Date.now() - started > 180_000 || apfLog.length >= 8) return { action: 'stop', reason: 'budget de durée ou de pas atteint' };
       const view = fieldView();
-      const raw = await askAgentDecision(prompt, state.objectives, [materialDigest(buildMaterial(datasets, acquiredFor)), `potentiel observé ${potential(view).toFixed(2)}`, ...state.notes]);
-      const choice = orient(view, trajectoriesOf(raw));
+      const space = buildMaterial(datasets, acquiredFor);
+      const duties = dutiesFor({
+        objectives: view.objectives.length,
+        collections: space.collections.length,
+        relations: space.relations.length,
+        hasSimulation: reqs.some((r) => r.view === 'simulation'),
+        hasPeriod: reqs.some((r) => !!r.period),
+        hasUnits: reqs.some((r) => !!r.unit),
+      });
+      const weights = fieldFromDuties(duties);
+      if (pending.length) {
+        const next = pending[0]!;
+        if (Number.isFinite(expectedPotential(view, next, weights))) {
+          pending = pending.slice(1);
+          lastAction = next.action;
+          lastU = potential(view, weights);
+          apfLog.push(`APF poursuit ${next.action}`);
+          return next;
+        }
+        pending = [];
+      }
+      const raw = await askAgentDecision(prompt, state.objectives, [
+        materialDigest(space),
+        `potentiel observé ${potential(view, weights).toFixed(2)}`,
+        `responsabilités : ${duties.map((d) => d.label).join(', ')}`,
+        ...state.notes,
+      ]);
+      const choice = orient(view, trajectoriesOf(raw), weights);
+      pending = choice.rest;
       lastAction = choice.action;
       lastU = choice.u;
       apfLog.push(choice.line);
@@ -284,34 +314,44 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     },
     onCompute: async (d) => {
       const ids = acquiredFor.get(d.objectiveId) ?? [];
-      const ds = ids.map((id) => datasets.get(id)).find((x) => x && exploitable({ id: d.objectiveId, reads: [readState(x.acq.queryId)], satisfied: false }))
-        ?? ids.map((id) => datasets.get(id)).find((x) => x && x.acq.envelope.status !== 'error');
-      if (!ds || ds.acq.envelope.status === 'error') return { ok: false, detail: 'aucune lecture réelle à calculer' };
-      const rows = rowsOf(ds);
+      const sets = ids.map((id) => datasets.get(id)).filter((x): x is NonNullable<typeof x> => !!x && x.acq.envelope.status !== 'error');
+      if (!sets.length) { proven.delete(d.objectiveId); return { ok: false, detail: 'aucune lecture réelle à calculer' }; }
+      const collections = sets.map((ds) => ({ queryId: ds.acq.queryId, rows: rowsOf(ds), fields: ds.fields.map((f) => f.rel) }));
+      const rows = collections[0]!.rows;
       const goal = reqs.find((r) => r.id === d.objectiveId);
+      const base = computePayload(collections, d.source);
+      const withParams = (params: Record<string, number>) => (Array.isArray(base) ? { rows: base, params } : { ...(base as object), params });
       if (/\bparams\b/.test(d.source)) {
         const gap = simulationPropagates(d.source, (params) => {
-          const out = isolateGenerated(d.source, { rows, params });
+          const out = isolateGenerated(d.source, withParams(params));
           if (out.kind !== 'scalar') throw new Error(`reçu ${out.kind}`);
           return out.value;
         });
-        if (gap) return { ok: false, detail: gap };
+        if (gap) { proven.delete(d.objectiveId); return { ok: false, detail: gap }; }
       }
       try {
-        const input = d.expect === 'series' && /\bparams\b/.test(d.source)
-          ? { rows, params: { variation_pct: 0, horizon: 7, dispersion_pct: 2 } }
-          : rows;
+        const input = /\bparams\b/.test(d.source)
+          ? withParams({ variation_pct: 0, horizon: 7, dispersion_pct: 2 })
+          : base;
         const out = isolateGenerated(d.source, input);
         if (d.expect === 'matrix') {
-          if (out.kind !== 'matrix') return { ok: false, detail: `matrice attendue, reçu ${out.kind} sur ${rows.length} ligne(s)` };
+          if (out.kind !== 'matrix') { proven.delete(d.objectiveId); return { ok: false, detail: `matrice attendue, reçu ${out.kind} sur ${collections.length} collection(s)` }; }
           const bad = matrixInvariants(out.matrix, goal?.acceptance);
-          if (bad) return { ok: false, detail: bad };
+          if (bad) { proven.delete(d.objectiveId); return { ok: false, detail: bad }; }
         } else if (out.kind !== d.expect) {
-          return { ok: false, detail: `${d.expect} attendu, reçu ${out.kind} sur ${rows.length} ligne(s)` };
+          proven.delete(d.objectiveId);
+          return { ok: false, detail: `${d.expect} attendu, reçu ${out.kind} sur ${collections.length} collection(s)` };
         }
-        return { ok: true, detail: `calcul exécuté sur ${rows.length} ligne(s) : ${out.kind}` };
+        const proof = withProof(fieldView(), d.objectiveId, true);
+        if (!proof.objectives.find((o) => o.id === d.objectiveId)?.satisfied) {
+          proven.delete(d.objectiveId);
+          return { ok: false, detail: `calcul exécuté mais la matière de ${d.objectiveId} n'est pas exploitable` };
+        }
+        proven.add(d.objectiveId);
+        return { ok: true, detail: `calcul exécuté sur ${collections.length} collection(s), ${rows.length} ligne(s) dans la première : ${out.kind}` };
       } catch (e) {
-        return { ok: false, detail: `calcul refusé sur ${rows.length} ligne(s) : ${(e as Error).message}` };
+        proven.delete(d.objectiveId);
+        return { ok: false, detail: `calcul refusé sur ${collections.length} collection(s) : ${(e as Error).message}` };
       }
     },
     onDesign: async (d) => {

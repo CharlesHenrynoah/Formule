@@ -5,6 +5,7 @@ import { findTool } from '../discovery/catalog.js';
 import { styleFromConstraints, type ContractConstraints } from './contract-guard.js';
 import { datasetOf, isSeries, NON_ADDITIVE, resolveRequirement, type Dataset } from './resolve.js';
 import { norm, type ReqTemplate, type Understanding } from './lexicon.js';
+import { localPrograms } from './roles.js';
 
 export interface PlannedReq { tpl: ReqTemplate; status: Requirement['status']; reason?: string; queryId?: string; view?: ViewSpec; evidencePath?: string; envelopeId?: string }
 
@@ -160,10 +161,13 @@ function microAgent(u: Understanding, planned: PlannedReq[], views: ViewSpec[]) 
     ? sim.model.params.slice(0, 8).map((p) => ({ id: p.id, label: p.label.slice(0, 40), min: p.min, max: p.max, step: p.step > 0 ? p.step : 1, default: p.default, unit: p.unit || null }))
     : []
   ).filter((v) => /^[a-z][a-z0-9_]{0,24}$/.test(v.id));
+  const programs = localPrograms(variables.map((v) => ({ id: v.id, min: v.min, max: v.max, step: v.step, default: v.default })));
   return {
     name: (u.title || 'agent').slice(0, 40),
     purpose: u.mission.slice(0, 240),
     variables,
+    decide: programs.decide,
+    assess: programs.assess,
     window: 200,
     lambda: 0.5,
     ticks: 3 as const,

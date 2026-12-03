@@ -51,17 +51,10 @@ export function normalizeWeights(terms: TermWeight[]): TermWeight[] {
   return clamped.map((t) => ({ ...t, weight: t.weight / sum }));
 }
 
-/** Métriques tirées des mots de la mission, plus les termes universels. Aucun secteur n'est nommé. */
-export function fieldFromMission(mission: string): TermWeight[] {
-  const words = mission.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter((w) => w.length > 4);
-  const ids = [...new Set(words)].slice(0, 4).map((id) => ({ id, weight: 0.5 }));
-  return normalizeWeights([
-    ...ids,
-    { id: 'unsatisfied', weight: 1 },
-    { id: 'unexploitable', weight: 1 },
-    { id: 'failed', weight: 0.6 },
-    { id: 'cost', weight: 0.3 },
-  ]);
+/** Poids issus des responsabilités actives. Un terme qui n'est pas mesurable reste coûteux. */
+export function fieldFromDuties(duties: { terms: string[] }[]): TermWeight[] {
+  const terms = duties.flatMap((d) => d.terms.map((id) => ({ id, weight: 1 })));
+  return normalizeWeights(terms.length ? terms : [...UNIVERSAL]);
 }
 
 function frac(n: number, d: number): number {
@@ -110,12 +103,33 @@ function illegal(view: FieldView, decision: Decision): boolean {
   return false;
 }
 
+/**
+ * Confiance lue dans les lectures déjà tentées.
+ * Aucune probabilité fixe : sans observation, elle reste basse, et des échecs la baissent encore.
+ */
+export function confidence(view: FieldView, action: Decision['action']): number {
+  const reads = view.objectives.flatMap((o) => o.reads);
+  const useful = reads.filter((r) => r.ok && r.rows > 0 && r.fields > 0).length;
+  const ratio = reads.length === 0 ? 0.35 : useful / reads.length;
+  if (action === 'acquire') return Math.min(0.85, Math.max(0.15, reads.length === 0 ? 0.35 : ratio));
+  if (action === 'compute' || action === 'design') {
+    const ready = view.objectives.filter(exploitable).length / Math.max(1, view.objectives.length);
+    return Math.min(0.9, Math.max(0.1, ready * ratio));
+  }
+  if (action === 'assemble') {
+    const ready = view.objectives.filter(exploitable).length / Math.max(1, view.objectives.length);
+    const proven = view.objectives.filter((o) => o.satisfied).length / Math.max(1, view.objectives.length);
+    return Math.min(0.85, Math.max(0.1, 0.4 * ready + 0.6 * proven));
+  }
+  return 0.2;
+}
+
 /** Estimation. L'échec reste possible : le succès n'est pas écrit dans l'état. */
 export function expectedPotential(view: FieldView, decision: Decision, weights?: TermWeight[]): number {
   if (illegal(view, decision)) return Number.POSITIVE_INFINITY;
   const now = potential(view, weights);
   if (decision.action === 'stop') return now + view.objectives.filter((o) => !o.satisfied).length;
-  const p = 0.55;
+  const p = confidence(view, decision.action);
   const optimistic = decision.action === 'assemble'
     ? potential({ ...view, objectives: view.objectives.map((o) => ({ ...o, satisfied: exploitable(o) })) }, weights)
     : now * 0.85;
@@ -123,6 +137,26 @@ export function expectedPotential(view: FieldView, decision: Decision, weights?:
   let u = p * optimistic + (1 - p) * pessimistic;
   if (view.lastAction === decision.action && view.lastU != null && now >= view.lastU - 0.02) u += 0.75;
   return u;
+}
+
+export interface Trajectory {
+  duty?: string;
+  steps: Decision[];
+}
+
+/** Une trajectoire dont une étape est interdite vaut l'infini. On ne saute pas par-dessus. */
+export function estimateTrajectory(view: FieldView, steps: Decision[], weights?: TermWeight[]): number {
+  if (!steps.length || steps.length > 4) return Number.POSITIVE_INFINITY;
+  let cursor = view;
+  let estimate = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!;
+    const next = expectedPotential(cursor, step, weights);
+    if (!Number.isFinite(next)) return Number.POSITIVE_INFINITY;
+    estimate = next + i * 0.05;
+    cursor = { ...cursor, steps: cursor.steps + 1, lastAction: step.action, lastU: potential(cursor, weights) };
+  }
+  return estimate;
 }
 
 export type Diagnosis = 'progress' | 'stagnation' | 'oscillation' | 'converged' | 'missing' | 'exhausted';
@@ -146,41 +180,77 @@ export function diagnose(history: number[], view?: FieldView): Diagnosis {
 
 export interface Orientation {
   decision: Decision | null;
+  /** Étapes suivantes de la trajectoire retenue. Elles ne sont pas exécutées d'avance. */
+  rest: Decision[];
+  duty?: string;
   action: string;
   u: number;
   chosen: number;
   line: string;
 }
 
+function asTrajectories(proposed: Array<Decision | Trajectory>): Trajectory[] {
+  return proposed.flatMap((item) => {
+    if ('steps' in item && Array.isArray(item.steps)) return item.steps.length ? [item] : [];
+    return [{ steps: [item] }];
+  });
+}
+
 /** Compare les trajectoires reçues. N'en invente pas. Refuse les interdites avant tout essai. */
-export function orient(view: FieldView, proposed: Decision[], weights?: TermWeight[]): Orientation {
+export function orient(view: FieldView, proposed: Array<Decision | Trajectory>, weights?: TermWeight[]): Orientation {
   const u = potential(view, weights);
-  const legal = proposed.filter((d) => !illegal(view, d));
-  if (!legal.length) {
-    return { decision: null, action: 'refus', u, chosen: u, line: `APF U=${u.toFixed(2)} refuse les trajectoires : matière insuffisante ou action interdite` };
+  const received = asTrajectories(proposed);
+  let best: Trajectory | null = null;
+  let bestU = Number.POSITIVE_INFINITY;
+  let legal = 0;
+  for (const trajectory of received) {
+    const eu = estimateTrajectory(view, trajectory.steps, weights);
+    if (!Number.isFinite(eu)) continue;
+    legal += 1;
+    if (eu < bestU) { best = trajectory; bestU = eu; }
   }
-  let best = legal[0]!;
-  let bestU = expectedPotential(view, best, weights);
-  for (const cand of legal.slice(1)) {
-    const eu = expectedPotential(view, cand, weights);
-    if (eu < bestU) { best = cand; bestU = eu; }
+  if (!best) {
+    return { decision: null, rest: [], action: 'refus', u, chosen: u, line: `APF U=${u.toFixed(2)} refuse les trajectoires : matière insuffisante ou action interdite` };
   }
+  const decision = best.steps[0]!;
+  const duty = best.duty ? ` ${best.duty}` : '';
   return {
-    decision: best,
-    action: best.action,
+    decision,
+    rest: best.steps.slice(1),
+    duty: best.duty,
+    action: decision.action,
     u,
     chosen: bestU,
-    line: `APF U=${u.toFixed(2)} retient ${best.action} parmi ${legal.length} (estimé ${bestU.toFixed(2)})`,
+    line: `APF U=${u.toFixed(2)} retient${duty} ${decision.action} parmi ${legal} (estimé ${bestU.toFixed(2)})`,
   };
 }
 
-export function trajectoriesOf(raw: unknown): Decision[] {
-  if (Array.isArray(raw)) return raw.map(parseDecision).filter((d): d is Decision => !!d);
-  if (raw && typeof raw === 'object' && Array.isArray((raw as { trajectories?: unknown }).trajectories)) {
-    return trajectoriesOf((raw as { trajectories: unknown[] }).trajectories);
+export function trajectoriesOf(raw: unknown): Trajectory[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { trajectories?: unknown }).trajectories)
+      ? (raw as { trajectories: unknown[] }).trajectories
+      : raw ? [raw] : [];
+  const out: Trajectory[] = [];
+  for (const item of list) {
+    if (item && typeof item === 'object' && Array.isArray((item as { steps?: unknown }).steps)) {
+      const steps = (item as { steps: unknown[]; duty?: unknown }).steps.map(parseDecision).filter((d): d is Decision => !!d);
+      const duty = typeof (item as { duty?: unknown }).duty === 'string' ? (item as { duty: string }).duty.slice(0, 40) : undefined;
+      if (steps.length) out.push({ duty, steps });
+      continue;
+    }
+    const one = parseDecision(item);
+    if (one) out.push({ steps: [one] });
   }
-  const one = parseDecision(raw);
-  return one ? [one] : [];
+  return out;
+}
+
+/** Une preuve ne satisfait une exigence que si la matière est exploitable. */
+export function withProof(view: FieldView, objectiveId: string, ok: boolean): FieldView {
+  return {
+    ...view,
+    objectives: view.objectives.map((o) => (o.id === objectiveId ? { ...o, satisfied: ok && exploitable(o) } : o)),
+  };
 }
 
 /** Après exécution. Un échec n'efface pas l'écart. */
