@@ -164,7 +164,10 @@ export const ScatterView = z.object({
 });
 export const HeatmapView = z.object({
   kind: z.literal('heatmap'), id: z.string(), title: z.string().max(80), queryId: z.string(),
-  bindings: z.object({ collection: Path, t: Path, v: Path, agg: z.enum(['sum', 'avg']).default('avg'), unit: z.string().max(20).nullable() }),
+  bindings: z.object({
+    collection: Path, t: Path, v: Path, agg: z.enum(['sum', 'avg']).default('avg'), unit: z.string().max(20).nullable(),
+    compute: z.string().min(12).max(4000).optional(),
+  }),
   requirementIds: z.array(z.string()).default([]),
   section: z.string().max(40).optional(),
 });

@@ -95,7 +95,7 @@ function buildPipeline(
 }
 
 const expectKind: Record<string, GeneratedResult['kind']> = {
-  kpi: 'scalar', bars: 'groups', donut: 'groups', line: 'series', simulation: 'series',
+  kpi: 'scalar', bars: 'groups', donut: 'groups', line: 'series', simulation: 'series', heatmap: 'matrix',
 };
 
 /** Le calcul généré est la seule transformation. Une forme inattendue ne retombe pas sur une agrégation. */
@@ -124,6 +124,14 @@ function bindGenerated(req: ReqTemplate, ds: Dataset, viewId: string, queryId: s
       },
     };
   }
+  if (req.view === 'heatmap') {
+    return {
+      ok: true, evidencePath: coll, view: {
+        kind: 'heatmap', id: viewId, title: req.title, queryId, requirementIds: [req.id],
+        bindings: { collection: coll, t: 't', v: 'v', agg: 'avg', unit: req.unit ?? null, compute: req.compute },
+      },
+    };
+  }
   if (req.view === 'simulation') {
     return {
       ok: true, evidencePath: coll, view: {
@@ -132,7 +140,7 @@ function bindGenerated(req: ReqTemplate, ds: Dataset, viewId: string, queryId: s
         model: { name: 'derive_lineaire', params: [
           { id: 'variation_pct', label: 'Variation par période', min: -20, max: 20, step: 0.5, default: 0, unit: '%' },
           { id: 'horizon', label: 'Horizon', min: 1, max: 30, step: 1, default: 7, unit: 'pér.' },
-        ], assumptions: ['scénario calculé sur la série générée, distinct des données observées'] },
+        ], assumptions: ['le scénario est la fonction générée, recalculée avec les paramètres'] },
       },
     };
   }

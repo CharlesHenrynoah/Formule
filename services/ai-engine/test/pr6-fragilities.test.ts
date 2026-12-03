@@ -78,6 +78,14 @@ describe('PR6 · 2 interdiction de supprimer les exigences obligatoires', () => 
     expect(out[0].entities).toEqual(['Bitcoin']);
     expect(out[0].measures).toContain('market_cap');
   });
+
+  it('un rebind ne réécrit pas le critère d’acceptation', () => {
+    const reqs = [req({ id: 'r1', label: 'Cap', view: 'kpi', acceptance: 'capitalisation en euros' })];
+    const out = applyCorrection(reqs, {
+      rebind: [{ requirementId: 'r1', queryId: 'q1', measure: 'cap', reason: 'autre champ' }],
+    }, new Set(['q1']));
+    expect(out[0].acceptance).toBe('capitalisation en euros');
+  });
 });
 
 describe('PR6 · 3 couverture structurée (pas de matching lexical)', () => {

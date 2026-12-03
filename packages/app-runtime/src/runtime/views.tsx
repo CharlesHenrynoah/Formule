@@ -289,19 +289,42 @@ export function SimulationView({ view, q }: { view: V<'simulation'>; q: QuerySta
   const base = useMemo(() => {
     const rows = q.raw == null ? undefined : getCollection(q.raw, b.collection);
     if (!rows) return null;
-    if (b.compute) {
-      try {
-        const produced = classifyGenerated(runPure(b.compute, rows));
-        return produced.kind === 'series' ? produced.points : null;
-      } catch { return null; }
-    }
-    return toSeries(rows, b.t, b.v, getPath).points;
-  }, [q, b]);
+    if (!b.compute) return toSeries(rows, b.t, b.v, getPath).points;
+    try {
+      const input = /\bparams\b/.test(b.compute) ? { rows, params: defaults } : rows;
+      const produced = classifyGenerated(runPure(b.compute, input));
+      return produced.kind === 'series' ? produced.points : produced.kind === 'scalar' ? [{ t: Date.now(), v: produced.value }] : null;
+    } catch { return null; }
+  }, [q, b, defaults]);
   const sim = useMemo(() => {
     if (!base) return null;
+    if (b.compute) {
+      const rows = getCollection(q.raw, b.collection) ?? [];
+      const parametric = /\bparams\b/.test(b.compute);
+      const run = (params: Record<string, number>) => {
+        const produced = classifyGenerated(runPure(b.compute!, parametric ? { rows, params } : rows));
+        if (produced.kind === 'series') return produced.points;
+        if (produced.kind === 'scalar') return [{ t: Date.now(), v: produced.value }];
+        return null;
+      };
+      try {
+        const h = p.horizon ?? 7;
+        const v = p.variation_pct ?? 0;
+        const d = p.dispersion_pct ?? 0;
+        const central = run(p);
+        const low = run({ ...p, variation_pct: v - d, horizon: h });
+        const high = run({ ...p, variation_pct: v + d, horizon: h });
+        if (!central || !low || !high) return null;
+        const pack = (scenario: { t: number; v: number | null }[]) => ({
+          base, scenario, assumptions: ['fonction générée recalculée avec les paramètres courants'],
+          step: scenario.length > 1 ? scenario[1]!.t - scenario[0]!.t : null,
+        });
+        return { central: pack(central), low: pack(low), high: pack(high) };
+      } catch { return null; }
+    }
     const h = p.horizon ?? 7, v = p.variation_pct ?? 0, d = p.dispersion_pct ?? 0;
     return { central: simulateLinear(base, { variation_pct: v, horizon: h }), low: simulateLinear(base, { variation_pct: v - d, horizon: h }), high: simulateLinear(base, { variation_pct: v + d, horizon: h }) };
-  }, [base, p]);
+  }, [base, p, b, q]);
   if (q.status === 'error' || !sim || !base) return <Card id={view.id} title={view.title} q={q}><ErrorState q={q} /></Card>;
 
   const c = sim.central; const last = [...base].reverse().find((x) => x.v !== null);

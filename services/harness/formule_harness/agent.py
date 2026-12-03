@@ -17,7 +17,7 @@ Tu ne modifies jamais l'objectif : libellé, entités, période, population, cri
 Si une méthode échoue, tu en proposes une autre. Tu n'inventes aucune donnée.
 Si le message commence par MODE=decide, réponds par un seul objet
 {"action":"acquire"|"compute"|"assemble"|"stop","objectiveId":"...","toolHints":[],"purpose":"...","needs":[],"source":"function nom(rows){ return ... }","expect":"scalar"|"groups"|"series"|"matrix"|"rows","reason":"..."}.
-acquire quand une lecture manque. compute pour la fonction. assemble quand la méthode peut être exécutée. stop seulement si c'est impossible sans inventer.
+acquire déclenche une lecture réelle. Les notes suivantes disent si elle a réussi, combien de lignes sont revenues, et l'erreur sinon. Une demande de lecture n'est pas une donnée. compute s'appuie sur une lecture déjà observée. assemble seulement après une observation suffisante. stop seulement si c'est impossible sans inventer.
 Si le message commence par MODE=bind, réponds par
 {"bindings":[{"requirementId":"id","queryId":"id de lecture","measure":"chemin.du.champ"}]}.
 """

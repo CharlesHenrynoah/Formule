@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, Scatter, ScatterChart, XAxis, YAxis, ZAxis, RadialBar, RadialBarChart, PolarAngleAxis, Area, AreaChart, Label, LabelList } from 'recharts';
-import { groupAgg, groupsFromCompute, histogram, scatter, daily, getCollection, getPath, toSeries, type ViewSpec } from '@formule/contracts/browser';
+import { classifyGenerated, groupAgg, groupsFromCompute, histogram, scatter, daily, getCollection, getPath, runPure, toSeries, type ViewSpec } from '@formule/contracts/browser';
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart';
 import type { QueryState } from './App';
 import { Card, ErrorState } from './views';
@@ -187,7 +187,32 @@ export function ScatterView({ view, q }: { view: V<'scatter'>; q: QueryState }) 
 /** Calendrier : une case par jour, couleur = valeur. Un jour sans mesure reste vide (pas zéro). */
 export function HeatmapView({ view, q }: { view: V<'heatmap'>; q: QueryState }) {
   const b = view.bindings;
-  const r = useMemo(() => (q.raw == null ? null : daily(q.raw, b)), [q, b]);
+  const matrix = useMemo(() => {
+    if (!b.compute || q.raw == null) return null;
+    try {
+      const rows = getCollection(q.raw, b.collection) ?? [];
+      const produced = classifyGenerated(runPure(b.compute, rows));
+      return produced.kind === 'matrix' ? produced.matrix : null;
+    } catch { return null; }
+  }, [q, b]);
+  const r = useMemo(() => (b.compute || q.raw == null ? null : daily(q.raw, b)), [q, b]);
+  if (b.compute) {
+    if (q.status === 'error' || !matrix) return <Card id={view.id} title={view.title} q={q}><ErrorState q={q} /></Card>;
+    const flat = matrix.flat();
+    const min = Math.min(...flat);
+    const max = Math.max(...flat);
+    const color = (v: number) => rampColor(max === min ? 0.6 : (v - min) / (max - min), 'var(--chart-1)');
+    return (
+      <Card id={view.id} title={view.title} q={q}>
+        <div data-binding={view.id} data-matrix={`${matrix.length}x${matrix.length}`} className="grid gap-0.5" style={{ gridTemplateColumns: `repeat(${matrix.length}, minmax(0, 1fr))` }}>
+          {matrix.flatMap((row, i) => row.map((v, j) => (
+            <div key={`${i}-${j}`} title={`${i},${j} : ${fmtNum(v)}`} className="aspect-square min-w-0 rounded-[2px]" style={{ background: color(v) }} />
+          )))}
+        </div>
+        <p className="mt-2 text-[11px] text-mute">{matrix.length}×{matrix.length} · {fmtNum(min)} → {fmtNum(max)}{b.unit ? ` ${b.unit}` : ''}</p>
+      </Card>
+    );
+  }
   if (q.status === 'error' || !r) return <Card id={view.id} title={view.title} q={q}><ErrorState q={q} /></Card>;
   const days = r.days.slice(-371);
   const vals = days.map((d) => d.v); const min = Math.min(...vals), max = Math.max(...vals);

@@ -1,6 +1,6 @@
 import { call } from '@formule/service-kit';
 import {
-  AppSpecSchema, certify, type AppSpec, type AppDataBundle, type GateResult, type RequirementStatus, type ViewSpec, type AcquisitionEnvelope,
+  AppSpecSchema, certify, getCollection, type AppSpec, type AppDataBundle, type GateResult, type RequirementStatus, type ViewSpec, type AcquisitionEnvelope,
 } from '@formule/contracts';
 import { acquire, getCatalog, resolveArgs, scopeSources, type Acquired, type CatalogServer, type ToolRef } from '../discovery/catalog.js';
 import { understand, type ReqTemplate, type Understanding } from '../semantic/lexicon.js';
@@ -207,67 +207,106 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     }
   }
 
+  const acqs: Acquired[] = [];
+  const datasets = new Map<string, Dataset>();
+  const usedIds = new Set<string>();
+  const limitedServers = new Set<string>();
+  const attempted = new Set<string>();
+  const acquiredFor = new Map<string, string>();
+  const rowsOf = (ds: Dataset) => ds.collection ? (getCollection(ds.acq.raw, ds.collection) ?? []) : [ds.acq.raw];
+  const observe = (ds: Dataset) => {
+    const fields = ds.fields.slice(0, 8).map((f) => f.rel).join(', ');
+    return `${rowsOf(ds).length} ligne(s), champs ${fields || 'aucun'}, statut ${ds.acq.envelope.status}`;
+  };
+
   const steered = await steerResolution({
     objectives: reqs.map((r) => ({ id: r.id, label: r.label, acceptance: r.acceptance })),
-    maxSteps: 2,
-    decide: async (state) => {
-      if (!budget.take()) return null;
-      return askAgentDecision(prompt, state.objectives, state.notes);
-    },
+    maxSteps: 4,
+    decide: (state) => askAgentDecision(prompt, state.objectives, state.notes),
     onAcquire: async (d) => {
-      if (!d.toolHints.length && !d.purpose) return { ok: false, detail: `plan de lecture vide pour ${d.objectiveId}` };
-      if (d.toolHints.length) {
-        const prev = draft.toolHints.get(d.objectiveId) ?? [];
-        draft.toolHints.set(d.objectiveId, [...new Set([...prev, ...d.toolHints])]);
-      }
-      return { ok: true, detail: `lecture décidée pour ${d.objectiveId}` };
+      const req = reqs.find((r) => r.id === d.objectiveId);
+      if (!req) return { ok: false, detail: `objectif ${d.objectiveId} inconnu` };
+      if (d.toolHints.length) draft.toolHints.set(req.id, [...new Set([...(draft.toolHints.get(req.id) ?? []), ...d.toolHints])]);
+      const { planned: one, unresolved: why } = await planAcquisitions(
+        [{ ...req, tool: d.toolHints.length ? d.toolHints : req.tool }],
+        scoped,
+        [prompt, d.purpose].filter(Boolean).join('\n'),
+        fileIds,
+        attempted,
+        { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions },
+        mcp,
+      );
+      if (!one.length) return { ok: false, detail: why[0] ?? `aucune lecture réelle pour ${req.label}` };
+      for (const p of one) attempted.add(acquisitionKey(p.ref, p.args));
+      const got = await acquireFromPlan(job, one, null, usedIds, limitedServers, mcp.maxPages);
+      const okOnes = got.filter((a) => a.envelope.status !== 'error');
+      for (const a of got) { acqs.push(a); datasets.set(a.queryId, datasetOf(a)); }
+      if (!okOnes.length) return { ok: false, detail: `lecture échouée pour ${req.label} : ${got[0]?.envelope.error?.message ?? 'sans réponse'}` };
+      acquiredFor.set(req.id, okOnes[0]!.queryId);
+      return { ok: true, detail: `lu ${okOnes[0]!.ref.serverName} · ${okOnes[0]!.ref.tool.name} : ${observe(datasets.get(okOnes[0]!.queryId)!)}` };
     },
     onCompute: async (d) => {
+      const qid = acquiredFor.get(d.objectiveId);
+      const ds = qid ? datasets.get(qid) : [...datasets.values()].find((x) => x.acq.envelope.status !== 'error');
+      if (!ds || ds.acq.envelope.status === 'error') return { ok: false, detail: 'aucune lecture réelle à calculer' };
+      const rows = rowsOf(ds);
       const goal = reqs.find((r) => r.id === d.objectiveId);
       if (/\bparams\b/.test(d.source)) {
         const gap = simulationPropagates(d.source, (params) => {
-          const out = isolateGenerated(d.source, { rows: [], params });
+          const out = isolateGenerated(d.source, { rows, params });
           if (out.kind !== 'scalar') throw new Error(`reçu ${out.kind}`);
           return out.value;
         });
         if (gap) return { ok: false, detail: gap };
       }
       try {
-        const out = isolateGenerated(d.source, []);
+        const input = d.expect === 'series' && /\bparams\b/.test(d.source)
+          ? { rows, params: { variation_pct: 0, horizon: 7, dispersion_pct: 2 } }
+          : rows;
+        const out = isolateGenerated(d.source, input);
         if (d.expect === 'matrix') {
-          if (out.kind !== 'matrix') return { ok: false, detail: `matrice attendue, reçu ${out.kind}` };
+          if (out.kind !== 'matrix') return { ok: false, detail: `matrice attendue, reçu ${out.kind} sur ${rows.length} ligne(s)` };
           const bad = matrixInvariants(out.matrix, goal?.acceptance);
           if (bad) return { ok: false, detail: bad };
+        } else if (out.kind !== d.expect) {
+          return { ok: false, detail: `${d.expect} attendu, reçu ${out.kind} sur ${rows.length} ligne(s)` };
         }
+        return { ok: true, detail: `calcul exécuté sur ${rows.length} ligne(s) : ${out.kind}` };
       } catch (e) {
-        return { ok: false, detail: `calcul refusé : ${(e as Error).message}` };
+        return { ok: false, detail: `calcul refusé sur ${rows.length} ligne(s) : ${(e as Error).message}` };
       }
-      return { ok: true, detail: `fonction retenue pour ${d.objectiveId}` };
     },
   });
   for (const [id, source] of steered.compute) {
-    const current = reqs.find((r) => r.id === id);
-    if (current) reqs = reqs.map((r) => (r.id === id ? { ...r, compute: source } : r));
+    reqs = reqs.map((r) => (r.id === id ? { ...r, compute: source } : r));
   }
-  if (steered.notes.length) await emit(job, 'log', { text: `Parcours agent : ${steered.notes.slice(0, 4).join(' · ')}` });
+  await emit(job, 'log', { text: `Parcours agent (${steered.steps}/4) : ${steered.notes.slice(0, 6).join(' · ') || 'aucune décision'}` });
 
   const acqHints = { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions };
-  const { planned: acqPlan, unresolved } = await planAcquisitions(reqs, scoped, prompt, fileIds, new Set(), acqHints, mcp);
-  if (!acqPlan.length) {
-    if (unresolved.length) {
-      await setState(job, 'BLOCKED');
-      await emit(job, 'answer', { text: `Aucune lecture autorisée ne couvre le contrat : ${unresolved.join(' ; ')}. Précise les arguments obligatoires (fichier, devise, période…).` });
-      return;
+  const still = reqs.filter((r) => r.view !== 'note' && !acquiredFor.has(r.id));
+  if (!acqs.some((a) => a.envelope.status !== 'error')) {
+    await emit(job, 'log', { text: 'Aucune lecture conduite par l’agent — le plan d’acquisition s’exécute une fois' });
+    const { planned: acqPlan, unresolved } = await planAcquisitions(reqs, scoped, prompt, fileIds, attempted, acqHints, mcp);
+    if (!acqPlan.length) {
+      if (unresolved.length) {
+        await setState(job, 'BLOCKED');
+        await emit(job, 'answer', { text: `Aucune lecture autorisée ne couvre le contrat : ${unresolved.join(' ; ')}. Précise les arguments obligatoires (fichier, devise, période…).` });
+        return;
+      }
+      return blocked(job, prompt, scope.named ? scoped : catalog);
     }
-    return blocked(job, prompt, scope.named ? scoped : catalog);
+    for (const p of acqPlan) attempted.add(acquisitionKey(p.ref, p.args));
+    const got = await acquireFromPlan(job, acqPlan, null, usedIds, limitedServers, mcp.maxPages);
+    for (const a of got) { acqs.push(a); datasets.set(a.queryId, datasetOf(a)); }
+  } else if (still.length) {
+    const rest = await planAcquisitions(still, scoped, prompt, fileIds, attempted, acqHints, mcp);
+    if (rest.planned.length) {
+      for (const p of rest.planned) attempted.add(acquisitionKey(p.ref, p.args));
+      const got = await acquireFromPlan(job, rest.planned, null, usedIds, limitedServers, mcp.maxPages);
+      for (const a of got) { acqs.push(a); datasets.set(a.queryId, datasetOf(a)); }
+    }
   }
-  await emit(job, 'log', { text: `Acquisitions mutualisées : ${acqPlan.length} lecture(s) pour ${reqs.filter((r) => r.view !== 'note').length} exigence(s) · budget MCP ${mcp.usedReads}/${mcp.maxReads}` });
-
-  const usedIds = new Set<string>();
-  const limitedServers = new Set<string>();
-  const acqs = await acquireFromPlan(job, acqPlan, null, usedIds, limitedServers, mcp.maxPages);
-  const datasets = new Map<string, Dataset>();
-  for (const a of acqs) datasets.set(a.queryId, datasetOf(a));
+  await emit(job, 'log', { text: `Lectures effectuées : ${acqs.filter((a) => a.envelope.status !== 'error').length} réussite(s) · budget MCP ${mcp.usedReads}/${mcp.maxReads}` });
 
   // Appel 2 : liaison sémantique proposée ; le moteur valide (intentions scellées).
   const composed = await bindAndCompose(prompt, reqs, datasets, { budget, sealed });
@@ -280,7 +319,6 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   }
 
   let planned: PlannedReq[] = bindClauses(reqs, datasets);
-  const attempted = new Set(acqPlan.map((p) => acquisitionKey(p.ref, p.args)));
 
   // Correction de contrat AVANT de multiplier les acquisitions (1 tour LLM max restant).
   const earlyGaps = planned.filter((p) => p.tpl.mandatory && p.status !== 'covered' && p.tpl.view !== 'note');

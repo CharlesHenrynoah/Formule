@@ -287,7 +287,7 @@ filters?:[{field:string[],op:"eq"|"neq"|"current_month"|"gt"|"lt"|"gte"|"lte"|"i
 toolHints?:string[], argHints?:objet de valeurs string/number/boolean, certainty?:"certain"|"hypothesis",
 section?:string, limit?:entier 1..50, order?:"asc"|"desc", covers?:string[],
 pipeline?:{source:{collection:string},steps:{op:"FILTER"|"COUNT"|"SUM"|"AVG"|"RATIO"|"SORT"|"LIMIT"|"GROUP"|"JOIN"|"NORMALIZE",...}[]},
-compute?:string — fonction pure synchrone « function nom(rows){ ... } » quand le résultat n'est pas un champ déjà présent. Retour selon la vue : nombre ou {value} pour un kpi, [{name,value}] pour barres ou donut, [{t,v}] pour une courbe ou une simulation. Aucun accès réseau, fichier ou global.}.
+compute?:string — fonction pure synchrone « function nom(rows){ ... } » quand le résultat n'est pas un champ déjà présent. Retour selon la vue : nombre ou {value} pour un kpi, [{name,value}] pour barres ou donut, [{t,v}] pour une courbe, une matrice carrée number[][] pour une heatmap. Une simulation qui lit des paramètres reçoit {rows, params} et les utilise. Aucun accès réseau, fichier ou global.}.
 acquisitions facultatif (0..40 objets) : {id:string, purpose?:string, entity?:string, forRequirementIds:string[] non vide,
 toolHints?:string[], argHints?:objet de valeurs string/number/boolean, dataNotDocs?:boolean}.
 Tip : coverage[] = intentions analytiques uniquement (KPI, tableaux, courbes, mesures). Titre / design / layout / refresh / chrome UI → constraints (global|design|interactions), jamais coverage ni gaps MCP.
@@ -668,7 +668,7 @@ export function applyCorrection(reqs: ReqTemplate[], correction: Correction, all
       // operation figée si mandatory
       operation: r.mandatory ? r.operation : (b.operation ?? r.operation),
       agg: r.mandatory ? r.agg : (b.operation ?? r.agg),
-      acceptance: `${r.acceptance ?? ''} · corr:${b.reason ?? 'rebind'}`.slice(0, 300),
+      acceptance: r.acceptance,
     };
   });
 
