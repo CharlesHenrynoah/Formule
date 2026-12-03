@@ -16,3 +16,4 @@ export * from './transform.js';
 export * from './simulate.js';
 export * from './shapes.js';
 export * from './sandbox.js';
+export * from './agent-loop.js';

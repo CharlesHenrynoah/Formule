@@ -3,6 +3,7 @@ import type { AppSpec, AppDataBundle, ViewSpec } from '@formule/contracts/browse
 import { mcp, notify, onMeta, onRefresh, onViewCommand, prepareAction, type Meta } from './bridge';
 import { fmtTime } from './format';
 import { KpiView, LineView, NoteView, RankingView, SimulationView, TableView } from './views';
+import { AgentBody } from './agent';
 import { BarsView, DonutView, HeatmapView, HistogramView, ScatterView } from './shapes';
 import { applyPalette, seedOf } from './palette';
 
@@ -151,6 +152,8 @@ export function App({ spec: embedded, data }: { spec: AppSpec; data: AppDataBund
           {focus && <button onClick={() => setFocus(null)} className="rounded-full border border-line px-3 py-1 hover:border-white">Tout afficher</button>}
         </div>
       </header>
+
+      <AgentBody spec={spec} rows={Object.values(qs).flatMap((q) => Array.isArray(q.raw) ? q.raw : q.raw == null ? [] : [q.raw])} />
 
       {!cert.certified && spec.requirements.some((r) => r.mandatory && r.status !== 'covered') && (
         <div role="status" className="rounded-xl border border-dashed border-line bg-card px-4 py-2 text-sm">

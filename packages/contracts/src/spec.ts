@@ -188,6 +188,25 @@ export const ActionSchema = z.object({
   fixedArgs: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
 });
 
+export const AgentVariableSchema = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9_]{0,24}$/),
+  label: z.string().max(40),
+  min: z.number(),
+  max: z.number(),
+  step: z.number().positive(),
+  default: z.number(),
+  unit: z.string().max(10).nullable(),
+});
+
+/** Corps du micro-agent : identité, variables manipulables, mémoire, décision bornée. */
+export const MicroAgentSchema = z.object({
+  name: z.string().min(1).max(40),
+  purpose: z.string().max(240),
+  variables: z.array(AgentVariableSchema).max(8),
+  decide: z.string().min(12).max(4000).optional(),
+  ticks: z.number().int().min(0).max(4).default(3),
+});
+
 export const AppSpecSchema = z.object({
   specVersion: z.literal(1),
   title: z.string().min(1).max(80),
@@ -197,6 +216,7 @@ export const AppSpecSchema = z.object({
   queries: z.array(QuerySchema).max(12),
   views: z.array(ViewSchema).max(28),
   actions: z.array(ActionSchema).max(6).default([]),
+  agent: MicroAgentSchema.optional(),
   commands: z.array(z.string().max(60)).max(6).default([]),
   style: z.object({
     density: z.enum(['compact', 'confortable']).default('confortable'),
@@ -211,6 +231,7 @@ export type AppSpec = z.infer<typeof AppSpecSchema>;
 export type ViewSpec = z.infer<typeof ViewSchema>;
 export type QuerySpec = z.infer<typeof QuerySchema>;
 export type ActionSpec = z.infer<typeof ActionSchema>;
+export type MicroAgentSpec = z.infer<typeof MicroAgentSchema>;
 export type Requirement = z.infer<typeof RequirementSchema>;
 
 /** Données embarquées dans l'app : bruts liés aux requêtes + résumé d'enveloppe. */

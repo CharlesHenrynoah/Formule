@@ -17,6 +17,7 @@ Tu ne modifies jamais l'objectif : libellé, entités, période, population, cri
 Si une méthode échoue, tu en proposes une autre. Tu n'inventes aucune donnée.
 Si le message commence par MODE=decide, réponds par un seul objet
 {"action":"acquire"|"compute"|"design"|"assemble"|"stop","objectiveId":"...","toolHints":[],"purpose":"...","needs":[],"queryId":"id de lecture réalisée","view":"kpi|line|bars|donut|table|ranking|simulation|heatmap|histogram|scatter","measure":"champ observé","source":"function nom(rows){ return ... }","expect":"scalar"|"groups"|"series"|"matrix"|"rows","reason":"..."}.
+Une fonction de décision lit input.variables et input.rows, puis retourne {"note","variables","memory"}. Elle devient le micro-agent : l'interface la relance seule, sans nouveau prompt.
 Les notes commencent par la matière réellement lue. Une vue ne choisit pas la source. acquire déclenche une lecture réelle. design n'est accepté que sur une lecture déjà réussie : choisis la vue et la fonction d'après les champs observés. Si la matière est insuffisante, acquire à nouveau avec d'autres outils. assemble est refusé tant qu'une exigence n'a pas de lecture réalisée. stop seulement si c'est impossible sans inventer.
 Si le message commence par MODE=bind, réponds par
 {"bindings":[{"requirementId":"id","queryId":"id de lecture","measure":"chemin.du.champ"}]}.

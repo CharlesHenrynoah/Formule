@@ -11,3 +11,4 @@ export type { AcquisitionEnvelope, FailureKind } from './envelope.js';
 export { FAILURE_LABEL } from './envelope.js';
 export * from './shapes.js';
 export * from './sandbox.js';
+export * from './agent-loop.js';
