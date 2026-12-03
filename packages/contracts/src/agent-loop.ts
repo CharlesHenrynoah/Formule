@@ -27,8 +27,9 @@ export interface AgentLoopInput {
   ticks: number;
   /** Potentiel généré. Plus il est bas, meilleure est l'option. */
   assess?: string;
-  /** Pression du champ global. S'il est positif, le micro-agent cède après un pas. */
+  /** Potentiel global observé par le parent, et poids λ. */
   globalPull?: number;
+  lambda?: number;
 }
 
 export interface AgentLoopResult {
@@ -36,7 +37,7 @@ export interface AgentLoopResult {
   memory: string[];
   notes: string[];
   ticks: number;
-  stopped: 'budget' | 'stable' | 'refused' | 'minimum' | 'conflict';
+  stopped: 'budget' | 'stable' | 'refused' | 'minimum' | 'deliberative';
 }
 
 function same(a: Record<string, number>, b: Record<string, number>): boolean {
@@ -79,10 +80,15 @@ export function runAgentLoop(input: AgentLoopInput): AgentLoopResult {
     let out: unknown;
     try {
       out = runPure(input.decide, { rows: input.rows, total: input.total ?? input.rows.length, truncated: !!input.truncated, variables, memory });
+      if (out && typeof out === 'object' && (out as { deliberative?: boolean }).deliberative === true) {
+        return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'deliberative' };
+      }
       if (out && typeof out === 'object' && Array.isArray((out as { options?: unknown }).options)) {
         const options = ((out as { options: unknown[] }).options).slice(0, 6).flatMap((item) => {
           const turn = readTurn(item, variables, input.bounds);
-          return turn ? [turn as Choice] : [];
+          if (!turn) return [];
+          const extra = item as { globalDelta?: number; forbidden?: boolean };
+          return [{ ...turn, globalDelta: typeof extra.globalDelta === 'number' ? extra.globalDelta : undefined, forbidden: extra.forbidden === true }];
         });
         const assess = input.assess
           ? (next: Record<string, number>) => {
@@ -92,7 +98,7 @@ export function runAgentLoop(input: AgentLoopInput): AgentLoopResult {
             } catch { return 1; }
           }
           : undefined;
-        out = chooseOption(variables, options, assess);
+        out = chooseOption(variables, options, assess, { lambda: input.lambda ?? 0, global: input.globalPull ?? 0 });
       }
     } catch {
       return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'refused' };
@@ -108,7 +114,6 @@ export function runAgentLoop(input: AgentLoopInput): AgentLoopResult {
     if (turn.note) notes.push(turn.note);
     if (turn.memory) memory.unshift(turn.memory);
     if (stable) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'stable' };
-    if ((input.globalPull ?? 0) > 0) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'conflict' };
     if (cycle) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'minimum' };
   }
   return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'budget' };

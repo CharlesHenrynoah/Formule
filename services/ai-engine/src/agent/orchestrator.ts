@@ -16,8 +16,8 @@ import {
 } from '../semantic/contract-guard.js';
 import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.js';
 import { isolateGenerated } from '../semantic/isolate.js';
-import { parseDecision, steerResolution } from '../semantic/resolution.js';
-import { orient, potential, type FieldView } from '../semantic/apf.js';
+import { steerResolution } from '../semantic/resolution.js';
+import { exploitable, orient, potential, trajectoriesOf, type FieldView, type ReadState } from '../semantic/apf.js';
 import { applyPattern, buildMaterial, materialDigest, sufficiency } from '../semantic/material.js';
 import { isMultiSection } from '../semantic/sections.js';
 import { buildWorkspace, cleanupWorkspace, createWorkspace, shadcnAdd, writeWorkspaceFile } from './workspace.js';
@@ -214,7 +214,11 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   const usedIds = new Set<string>();
   const limitedServers = new Set<string>();
   const attempted = new Set<string>();
-  const acquiredFor = new Map<string, string>();
+  const acquiredFor = new Map<string, string[]>();
+  const linkRead = (objectiveId: string, queryId: string) => {
+    const cur = acquiredFor.get(objectiveId) ?? [];
+    if (!cur.includes(queryId)) acquiredFor.set(objectiveId, [...cur, queryId]);
+  };
   const rowsOf = (ds: Dataset) => ds.collection ? (getCollection(ds.acq.raw, ds.collection) ?? []) : [ds.acq.raw];
   const observe = (ds: Dataset) => {
     const fields = ds.fields.slice(0, 8).map((f) => f.rel).join(', ');
@@ -226,29 +230,34 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   const apfLog: string[] = [];
   let lastAction: string | null = null;
   let lastU: number | null = null;
+  const readState = (qid: string): ReadState => {
+    const ds = datasets.get(qid);
+    if (!ds || ds.acq.envelope.status === 'error') return { id: qid, ok: false, rows: 0, fields: 0 };
+    return { id: qid, ok: true, rows: rowsOf(ds).length, fields: ds.fields.length };
+  };
   const fieldView = (): FieldView => ({
-    objectives: reqs.filter((r) => r.view !== 'note' && r.mandatory).map((r) => {
-      const qid = acquiredFor.get(r.id);
-      const ds = qid ? datasets.get(qid) : undefined;
-      const failed = ds?.acq.envelope.status === 'error';
-      return { id: r.id, missing: !ds || !!failed, failed: !!failed, patterned: Boolean(r.compute) };
-    }),
+    objectives: reqs.filter((r) => r.view !== 'note' && r.mandatory).map((r) => ({
+      id: r.id,
+      reads: (acquiredFor.get(r.id) ?? []).map(readState),
+      satisfied: false,
+    })),
     steps: apfLog.length,
-    maxSteps: 6,
+    maxSteps: 8,
     lastAction,
     lastU,
   });
   const steered = await steerResolution({
     objectives: reqs.map((r) => ({ id: r.id, label: r.label, acceptance: r.acceptance })),
-    maxSteps: 6,
+    maxSteps: 8,
     decide: async (state) => {
-      if (Date.now() - started > 180_000) return { action: 'stop', reason: 'budget de durée atteint (180 s)' };
+      if (Date.now() - started > 180_000 || apfLog.length >= 8) return { action: 'stop', reason: 'budget de durée ou de pas atteint' };
       const view = fieldView();
-      const proposed = parseDecision(await askAgentDecision(prompt, state.objectives, [materialDigest(buildMaterial(datasets, acquiredFor)), `potentiel ${potential(view).toFixed(2)}`, ...state.notes]));
-      const choice = orient(view, proposed);
+      const raw = await askAgentDecision(prompt, state.objectives, [materialDigest(buildMaterial(datasets, acquiredFor)), `potentiel observé ${potential(view).toFixed(2)}`, ...state.notes]);
+      const choice = orient(view, trajectoriesOf(raw));
       lastAction = choice.action;
       lastU = choice.u;
       apfLog.push(choice.line);
+      if (!choice.decision) return { action: 'stop', reason: choice.line };
       return choice.decision;
     },
     onAcquire: async (d) => {
@@ -270,12 +279,13 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
       const okOnes = got.filter((a) => a.envelope.status !== 'error');
       for (const a of got) { acqs.push(a); datasets.set(a.queryId, datasetOf(a)); }
       if (!okOnes.length) return { ok: false, detail: `lecture échouée pour ${req.label} : ${got[0]?.envelope.error?.message ?? 'sans réponse'}` };
-      acquiredFor.set(req.id, okOnes[0]!.queryId);
+      for (const a of okOnes) linkRead(req.id, a.queryId);
       return { ok: true, detail: `lu ${okOnes[0]!.ref.serverName} · ${okOnes[0]!.ref.tool.name} : ${observe(datasets.get(okOnes[0]!.queryId)!)}` };
     },
     onCompute: async (d) => {
-      const qid = acquiredFor.get(d.objectiveId);
-      const ds = qid ? datasets.get(qid) : [...datasets.values()].find((x) => x.acq.envelope.status !== 'error');
+      const ids = acquiredFor.get(d.objectiveId) ?? [];
+      const ds = ids.map((id) => datasets.get(id)).find((x) => x && exploitable({ id: d.objectiveId, reads: [readState(x.acq.queryId)], satisfied: false }))
+        ?? ids.map((id) => datasets.get(id)).find((x) => x && x.acq.envelope.status !== 'error');
       if (!ds || ds.acq.envelope.status === 'error') return { ok: false, detail: 'aucune lecture réelle à calculer' };
       const rows = rowsOf(ds);
       const goal = reqs.find((r) => r.id === d.objectiveId);
@@ -311,7 +321,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
       if (!req) return { ok: false, detail: 'objectif inconnu' };
       if (d.measure && !ds.fields.some((f) => f.rel === d.measure)) return { ok: false, detail: `champ ${d.measure} absent de la lecture ${d.queryId}` };
       reqs = reqs.map((r) => (r.id === req.id ? applyPattern(r, { view: d.view as ReqTemplate['view'], queryId: d.queryId, compute: d.source, measure: d.measure }) : r));
-      acquiredFor.set(req.id, d.queryId);
+      linkRead(req.id, d.queryId);
       return { ok: true, detail: `patron ${d.view} posé sur ${ds.acq.ref.serverName} · ${ds.acq.ref.tool.name} (${rowsOf(ds).length} ligne(s))` };
     },
     onAssemble: async () => {
@@ -323,7 +333,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
   for (const [id, source] of steered.compute) {
     reqs = reqs.map((r) => (r.id === id ? { ...r, compute: source } : r));
   }
-  await emit(job, 'log', { text: `Parcours agent (${steered.steps}/6, ${Math.round((Date.now() - started) / 1000)} s) : ${steered.notes.slice(0, 6).join(' · ') || 'aucune décision'}` });
+  await emit(job, 'log', { text: `Parcours agent (${steered.steps}/8, ${Math.round((Date.now() - started) / 1000)} s) : ${steered.notes.slice(0, 6).join(' · ') || 'aucune décision'}` });
   if (apfLog.length) await emit(job, 'log', { text: apfLog.slice(0, 6).join(' · ') });
   if (steered.patterns.size) await emit(job, 'log', { text: `Patron posé après observation : ${[...steered.patterns.entries()].map(([id, p]) => `${id} → ${p.view} @ ${p.queryId}`).join(' · ')}` });
   else await emit(job, 'log', { text: 'Aucun patron proposé après les lectures : les vues provisoires restent, liées seulement aux lectures réalisées.' });

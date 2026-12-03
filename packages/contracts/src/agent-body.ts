@@ -22,6 +22,9 @@ export interface Choice {
   note: string;
   variables: Record<string, number>;
   memory?: string;
+  /** Variation estimée du champ global. N'autorise pas une action interdite. */
+  globalDelta?: number;
+  forbidden?: boolean;
 }
 
 function same(a: Record<string, number>, b: Record<string, number>): boolean {
@@ -35,18 +38,31 @@ export function chooseOption(
   current: Record<string, number>,
   options: Choice[],
   assess?: (variables: Record<string, number>) => number,
+  coord?: { lambda?: number; global?: number },
 ): Choice | null {
-  if (!options.length) return null;
-  const score = (option: Choice) => assess
-    ? assess(option.variables)
-    : (same(option.variables, current) ? 1 : 0) + (option.note ? 0 : 1);
-  let best = options[0]!;
+  const legal = options.filter((option) => !option.forbidden);
+  if (!legal.length) return null;
+  const lambda = Math.min(1, Math.max(0, coord?.lambda ?? 0));
+  const global = coord?.global ?? 0;
+  const score = (option: Choice) => {
+    const local = assess ? assess(option.variables) : (same(option.variables, current) ? 1 : 0) + (option.note ? 0 : 1);
+    return local + lambda * (global + (option.globalDelta ?? 0));
+  };
+  let best = legal[0]!;
   let bestU = score(best);
-  for (const option of options.slice(1)) {
+  for (const option of legal.slice(1)) {
     const u = score(option);
     if (u < bestU) { best = option; bestU = u; }
   }
   return best;
+}
+
+/** Identifiant stable. Deux applications de même nom et de missions différentes ne partagent pas leur mémoire. */
+export function agentKey(name: string, purpose: string): string {
+  let hash = 0;
+  const text = `${name}\0${purpose}`;
+  for (let i = 0; i < text.length; i++) hash = (hash * 33 + text.charCodeAt(i)) >>> 0;
+  return `${name.slice(0, 24)}-${hash.toString(16)}`;
 }
 
 export interface Situation {

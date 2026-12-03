@@ -47,12 +47,14 @@ function rowsOf(ds: Dataset): unknown[] {
 }
 
 /** Indexe les lectures. Deux collections qui partagent un champ restent distinctes. */
-export function buildMaterial(datasets: Map<string, Dataset>, links: Map<string, string>): MaterialSpace {
+export function buildMaterial(datasets: Map<string, Dataset>, links: Map<string, string | string[]>): MaterialSpace {
   const byQuery = new Map<string, string[]>();
-  for (const [objectiveId, queryId] of links) {
-    const list = byQuery.get(queryId) ?? [];
-    if (!list.includes(objectiveId)) list.push(objectiveId);
-    byQuery.set(queryId, list);
+  for (const [objectiveId, query] of links) {
+    for (const queryId of (Array.isArray(query) ? query : [query])) {
+      const list = byQuery.get(queryId) ?? [];
+      if (!list.includes(objectiveId)) list.push(objectiveId);
+      byQuery.set(queryId, list);
+    }
   }
   const collections: MaterialCollection[] = [...datasets.values()].map((ds) => {
     const rows = rowsOf(ds);

@@ -18,6 +18,8 @@ export function AgentBody({ spec, rows, uncovered, requirements, stale }: { spec
       truncated: seen.truncated,
       variables: controls,
       memory: (store?.memory ?? []).map((e) => e.summary).slice(0, 12),
+      lambda: agent.lambda,
+      globalPull: agent.globalPotential ?? 0,
       bounds: agent.variables,
       ticks: agent.ticks,
     });
@@ -52,7 +54,7 @@ export function AgentBody({ spec, rows, uncovered, requirements, stale }: { spec
         <h2 className="text-sm font-medium">{agent.name}</h2>
         <span className="text-[11px] text-mute">
           {seen.total} ligne(s){seen.truncated ? ` · ${seen.window} visibles` : ''}
-          {agent.decide ? ` · ${loop?.ticks ?? 0} pas · ${loop?.stopped === 'minimum' ? 'minimum local' : loop?.stopped === 'conflict' ? 'champ global' : loop?.stopped ?? ''}` : ' · décision non générée'}
+          {agent.decide ? ` · ${loop?.ticks ?? 0} pas · ${loop?.stopped === 'minimum' ? 'minimum local' : loop?.stopped === 'deliberative' ? 'délibération' : loop?.stopped ?? ''}` : ' · décision non générée'}
         </span>
       </div>
       {agent.purpose && <p className="mt-1 max-w-2xl text-sm text-mute">{agent.purpose}</p>}

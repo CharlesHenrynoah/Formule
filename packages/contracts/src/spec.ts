@@ -208,6 +208,9 @@ export const MicroAgentSchema = z.object({
   assess: z.string().min(12).max(4000).optional(),
   /** Fenêtre de perception. Plafonnée par la sécurité, annoncée à la décision. */
   window: z.number().int().min(1).max(500).default(200),
+  /** Poids du champ global. Ne peut pas dépasser 1, ni rendre une action interdite légale. */
+  lambda: z.number().min(0).max(1).default(0.5),
+  globalPotential: z.number().min(0).max(10).optional(),
   ticks: z.number().int().min(0).max(4).default(3),
 });
 

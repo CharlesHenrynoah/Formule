@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { AppSpec } from '@formule/contracts/browser';
-import { memoryEvent, type MemoryEvent } from '@formule/contracts/browser';
+import { agentKey, memoryEvent, type MemoryEvent } from '@formule/contracts/browser';
 
 interface Store {
   id: string;
@@ -32,7 +32,7 @@ function load(key: string, defaults: Record<string, number>): { controls: Record
 /** Un seul état pour les curseurs, la simulation, la mémoire et la décision. */
 export function AgentStore({ spec, children }: { spec: AppSpec; children: ReactNode }) {
   const agent = spec.agent;
-  const id = agent ? agent.name.slice(0, 40) : spec.title.slice(0, 40);
+  const id = agentKey(agent?.name ?? spec.title, agent?.purpose ?? spec.mission);
   const key = `formule-agent:${id}`;
   const defaults = useMemo(() => Object.fromEntries((agent?.variables ?? []).map((v) => [v.id, v.default])), [agent?.variables]);
   const initial = useMemo(() => load(key, defaults), [key, defaults]);

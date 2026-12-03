@@ -155,19 +155,17 @@ export { datasetOf };
 
 /** Identité, variables et décision du micro-agent. Aucun métier n'est nommé ici. */
 function microAgent(u: Understanding, planned: PlannedReq[], views: ViewSpec[]) {
-  const decide = planned.map((p) => p.tpl.compute).find((s) => typeof s === 'string' && s.length >= 12 && /\bvariables\b/.test(s));
   const sim = views.find((v) => v.kind === 'simulation');
-  const fromSim = sim?.kind === 'simulation'
+  const variables = (sim?.kind === 'simulation'
     ? sim.model.params.slice(0, 8).map((p) => ({ id: p.id, label: p.label.slice(0, 40), min: p.min, max: p.max, step: p.step > 0 ? p.step : 1, default: p.default, unit: p.unit || null }))
-    : [];
-  const variables = (fromSim.length ? fromSim : [{ id: 'reglage', label: 'Réglage', min: 0, max: 10, step: 1, default: 0, unit: null }])
-    .filter((v) => /^[a-z][a-z0-9_]{0,24}$/.test(v.id));
+    : []
+  ).filter((v) => /^[a-z][a-z0-9_]{0,24}$/.test(v.id));
   return {
     name: (u.title || 'agent').slice(0, 40),
     purpose: u.mission.slice(0, 240),
     variables,
-    ...(decide ? { decide } : {}),
     window: 200,
+    lambda: 0.5,
     ticks: 3 as const,
   };
 }
