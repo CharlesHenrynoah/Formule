@@ -35,6 +35,24 @@ describe('boucle du micro-agent', () => {
     expect(out.memory).toContain('déjà');
   });
 
+  it('sort d’une oscillation au lieu de tourner jusqu’au budget', () => {
+    const flip = 'function decide(input){ var n = input.variables.curseur > 0 ? 0 : 1; return { note: "bascule " + n, variables: { curseur: n }, memory: "bascule" }; }';
+    const out = runAgentLoop({
+      decide: flip, rows: [{ v: 1 }], variables: { curseur: 0 }, memory: [], bounds: [cursor], ticks: 4,
+    });
+    expect(out.stopped).toBe('minimum');
+    expect(out.ticks).toBeLessThan(4);
+  });
+
+  it('cède au champ global après un pas', () => {
+    const out = runAgentLoop({
+      decide: step, rows: [{ v: 1 }], variables: { curseur: 0 }, memory: [], bounds: [cursor], ticks: 4, globalPull: 1,
+    });
+    expect(out.stopped).toBe('conflict');
+    expect(out.ticks).toBe(1);
+    expect(out.variables.curseur).toBe(1);
+  });
+
   it('refuse une fonction qui sort du bac et conserve l’état', () => {
     const out = runAgentLoop({
       decide: 'function steal(input){ return process.env }',

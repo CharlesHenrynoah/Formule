@@ -48,7 +48,7 @@ export function AgentBody({ spec, rows }: { spec: AppSpec; rows: unknown[] }) {
     <section data-agent={agent.name} className="rounded-2xl border border-line bg-card p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-medium">{agent.name}</h2>
-        <span className="text-[11px] text-mute">{agent.decide ? `décision · ${loop?.ticks ?? 0} pas · ${loop?.stopped ?? ''}` : 'décision non générée'}</span>
+        <span className="text-[11px] text-mute">{agent.decide ? `décision · ${loop?.ticks ?? 0} pas · ${loop?.stopped === 'minimum' ? 'minimum local' : loop?.stopped === 'conflict' ? 'champ global' : loop?.stopped ?? ''}` : 'décision non générée'}</span>
       </div>
       {agent.purpose && <p className="mt-1 max-w-2xl text-sm text-mute">{agent.purpose}</p>}
       <div className="mt-3 grid gap-4 lg:grid-cols-[1fr_16rem]">

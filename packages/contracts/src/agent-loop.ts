@@ -22,6 +22,8 @@ export interface AgentLoopInput {
   memory: string[];
   bounds: AgentVariable[];
   ticks: number;
+  /** Pression du champ global. S'il est positif, le micro-agent cède après un pas. */
+  globalPull?: number;
 }
 
 export interface AgentLoopResult {
@@ -29,7 +31,7 @@ export interface AgentLoopResult {
   memory: string[];
   notes: string[];
   ticks: number;
-  stopped: 'budget' | 'stable' | 'refused';
+  stopped: 'budget' | 'stable' | 'refused' | 'minimum' | 'conflict';
 }
 
 function same(a: Record<string, number>, b: Record<string, number>): boolean {
@@ -66,6 +68,7 @@ export function runAgentLoop(input: AgentLoopInput): AgentLoopResult {
   let variables = { ...input.variables };
   const memory = [...input.memory];
   const notes: string[] = [];
+  const seen = new Set<string>();
   let ran = 0;
   for (let i = 0; i < ticks; i++) {
     let out: unknown;
@@ -78,10 +81,15 @@ export function runAgentLoop(input: AgentLoopInput): AgentLoopResult {
     if (!turn) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'refused' };
     ran += 1;
     const stable = turn.note === notes[notes.length - 1] && same(turn.variables, variables);
+    const signature = `${JSON.stringify(turn.variables)}|${turn.note}`;
+    const cycle = seen.has(signature);
+    seen.add(signature);
     variables = turn.variables;
     if (turn.note) notes.push(turn.note);
     if (turn.memory) memory.unshift(turn.memory);
     if (stable) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'stable' };
+    if ((input.globalPull ?? 0) > 0) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'conflict' };
+    if (cycle) return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'minimum' };
   }
   return { variables, memory: memory.slice(0, 12), notes, ticks: ran, stopped: 'budget' };
 }

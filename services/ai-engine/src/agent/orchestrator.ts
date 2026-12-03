@@ -16,7 +16,8 @@ import {
 } from '../semantic/contract-guard.js';
 import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.js';
 import { isolateGenerated } from '../semantic/isolate.js';
-import { steerResolution } from '../semantic/resolution.js';
+import { parseDecision, steerResolution } from '../semantic/resolution.js';
+import { orient, potential, type FieldView } from '../semantic/apf.js';
 import { applyPattern, buildMaterial, materialDigest, sufficiency } from '../semantic/material.js';
 import { isMultiSection } from '../semantic/sections.js';
 import { buildWorkspace, cleanupWorkspace, createWorkspace, shadcnAdd, writeWorkspaceFile } from './workspace.js';
@@ -222,12 +223,33 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
 
   const intentionHints = { toolHints: draft.toolHints, argHints: draft.argHints, groups: draft.acquisitions, shapeMode: 'intention' as const };
   const started = Date.now();
+  const apfLog: string[] = [];
+  let lastAction: string | null = null;
+  let lastU: number | null = null;
+  const fieldView = (): FieldView => ({
+    objectives: reqs.filter((r) => r.view !== 'note' && r.mandatory).map((r) => {
+      const qid = acquiredFor.get(r.id);
+      const ds = qid ? datasets.get(qid) : undefined;
+      const failed = ds?.acq.envelope.status === 'error';
+      return { id: r.id, missing: !ds || !!failed, failed: !!failed, patterned: Boolean(r.compute) };
+    }),
+    steps: apfLog.length,
+    maxSteps: 6,
+    lastAction,
+    lastU,
+  });
   const steered = await steerResolution({
     objectives: reqs.map((r) => ({ id: r.id, label: r.label, acceptance: r.acceptance })),
     maxSteps: 6,
-    decide: (state) => {
-      if (Date.now() - started > 180_000) return Promise.resolve({ action: 'stop', reason: 'budget de durée atteint (180 s)' });
-      return askAgentDecision(prompt, state.objectives, [materialDigest(buildMaterial(datasets, acquiredFor)), ...state.notes]);
+    decide: async (state) => {
+      if (Date.now() - started > 180_000) return { action: 'stop', reason: 'budget de durée atteint (180 s)' };
+      const view = fieldView();
+      const proposed = parseDecision(await askAgentDecision(prompt, state.objectives, [materialDigest(buildMaterial(datasets, acquiredFor)), `potentiel ${potential(view).toFixed(2)}`, ...state.notes]));
+      const choice = orient(view, proposed);
+      lastAction = choice.action;
+      lastU = choice.u;
+      apfLog.push(choice.line);
+      return choice.decision;
     },
     onAcquire: async (d) => {
       const req = reqs.find((r) => r.id === d.objectiveId);
@@ -302,6 +324,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
     reqs = reqs.map((r) => (r.id === id ? { ...r, compute: source } : r));
   }
   await emit(job, 'log', { text: `Parcours agent (${steered.steps}/6, ${Math.round((Date.now() - started) / 1000)} s) : ${steered.notes.slice(0, 6).join(' · ') || 'aucune décision'}` });
+  if (apfLog.length) await emit(job, 'log', { text: apfLog.slice(0, 6).join(' · ') });
   if (steered.patterns.size) await emit(job, 'log', { text: `Patron posé après observation : ${[...steered.patterns.entries()].map(([id, p]) => `${id} → ${p.view} @ ${p.queryId}`).join(' · ')}` });
   else await emit(job, 'log', { text: 'Aucun patron proposé après les lectures : les vues provisoires restent, liées seulement aux lectures réalisées.' });
 
