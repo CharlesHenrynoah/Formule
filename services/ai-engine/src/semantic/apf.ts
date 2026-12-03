@@ -124,8 +124,18 @@ export function confidence(view: FieldView, action: Decision['action']): number 
   return 0.2;
 }
 
+/**
+ * Une vue qui ne porte pas la structure coûte plus cher.
+ * Sans composant capable, un substitut coûte aussi. Un tableau ou un indicateur ne prétend pas être la forme manquante.
+ */
+export function structurePenalty(decision: Decision, fits?: readonly string[] | null): number {
+  if (fits === undefined || decision.action !== 'design') return 0;
+  if (fits === null) return decision.view === 'table' || decision.view === 'kpi' || decision.view === 'note' ? 0 : 0.8;
+  return fits.includes(decision.view) ? 0 : 0.7;
+}
+
 /** Estimation. L'échec reste possible : le succès n'est pas écrit dans l'état. */
-export function expectedPotential(view: FieldView, decision: Decision, weights?: TermWeight[]): number {
+export function expectedPotential(view: FieldView, decision: Decision, weights?: TermWeight[], fits?: readonly string[] | null): number {
   if (illegal(view, decision)) return Number.POSITIVE_INFINITY;
   const now = potential(view, weights);
   if (decision.action === 'stop') return now + view.objectives.filter((o) => !o.satisfied).length;
@@ -134,7 +144,7 @@ export function expectedPotential(view: FieldView, decision: Decision, weights?:
     ? potential({ ...view, objectives: view.objectives.map((o) => ({ ...o, satisfied: exploitable(o) })) }, weights)
     : now * 0.85;
   const pessimistic = now + 0.15;
-  let u = p * optimistic + (1 - p) * pessimistic;
+  let u = p * optimistic + (1 - p) * pessimistic + structurePenalty(decision, fits);
   if (view.lastAction === decision.action && view.lastU != null && now >= view.lastU - 0.02) u += 0.75;
   return u;
 }
@@ -145,13 +155,13 @@ export interface Trajectory {
 }
 
 /** Une trajectoire dont une étape est interdite vaut l'infini. On ne saute pas par-dessus. */
-export function estimateTrajectory(view: FieldView, steps: Decision[], weights?: TermWeight[]): number {
+export function estimateTrajectory(view: FieldView, steps: Decision[], weights?: TermWeight[], fits?: readonly string[] | null): number {
   if (!steps.length || steps.length > 4) return Number.POSITIVE_INFINITY;
   let cursor = view;
   let estimate = Number.POSITIVE_INFINITY;
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]!;
-    const next = expectedPotential(cursor, step, weights);
+    const next = expectedPotential(cursor, step, weights, fits);
     if (!Number.isFinite(next)) return Number.POSITIVE_INFINITY;
     estimate = next + i * 0.05;
     cursor = { ...cursor, steps: cursor.steps + 1, lastAction: step.action, lastU: potential(cursor, weights) };
@@ -197,14 +207,14 @@ function asTrajectories(proposed: Array<Decision | Trajectory>): Trajectory[] {
 }
 
 /** Compare les trajectoires reçues. N'en invente pas. Refuse les interdites avant tout essai. */
-export function orient(view: FieldView, proposed: Array<Decision | Trajectory>, weights?: TermWeight[]): Orientation {
+export function orient(view: FieldView, proposed: Array<Decision | Trajectory>, weights?: TermWeight[], fits?: readonly string[] | null): Orientation {
   const u = potential(view, weights);
   const received = asTrajectories(proposed);
   let best: Trajectory | null = null;
   let bestU = Number.POSITIVE_INFINITY;
   let legal = 0;
   for (const trajectory of received) {
-    const eu = estimateTrajectory(view, trajectory.steps, weights);
+    const eu = estimateTrajectory(view, trajectory.steps, weights, fits);
     if (!Number.isFinite(eu)) continue;
     legal += 1;
     if (eu < bestU) { best = trajectory; bestU = eu; }

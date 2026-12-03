@@ -18,7 +18,7 @@ import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.j
 import { isolateGenerated } from '../semantic/isolate.js';
 import { steerResolution } from '../semantic/resolution.js';
 import { expectedPotential, fieldFromDuties, orient, potential, trajectoriesOf, withProof, type FieldView, type ReadState } from '../semantic/apf.js';
-import { chartBrief } from '../semantic/chart-rag.js';
+import { chartBrief, reflectForm } from '../semantic/chart-rag.js';
 import { computePayload, dutiesFor } from '../semantic/roles.js';
 import { applyPattern, buildMaterial, materialDigest, sufficiency } from '../semantic/material.js';
 import { isMultiSection } from '../semantic/sections.js';
@@ -266,9 +266,10 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
         hasUnits: reqs.some((r) => !!r.unit),
       });
       const weights = fieldFromDuties(duties);
+      const fits = reflectForm(prompt)?.fits;
       if (pending.length) {
         const next = pending[0]!;
-        if (Number.isFinite(expectedPotential(view, next, weights))) {
+        if (Number.isFinite(expectedPotential(view, next, weights, fits))) {
           pending = pending.slice(1);
           lastAction = next.action;
           lastU = potential(view, weights);
@@ -285,7 +286,7 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
         ...(forms ? [forms] : []),
         ...state.notes,
       ]);
-      const choice = orient(view, trajectoriesOf(raw), weights);
+      const choice = orient(view, trajectoriesOf(raw), weights, fits);
       pending = choice.rest;
       lastAction = choice.action;
       lastU = choice.u;

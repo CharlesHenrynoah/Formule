@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { chartBrief, componentFor, retrieveCharts } from '../src/semantic/chart-rag.js';
+import { expectedPotential, type FieldView } from '../src/semantic/apf.js';
+import { CHART_FAMILIES, chartBrief, componentFor, reflectForm, retrieveCharts } from '../src/semantic/chart-rag.js';
+
+const ready: FieldView = {
+  objectives: [{ id: 'o1', reads: [{ id: 'q', ok: true, rows: 4, fields: 2 }], satisfied: false }],
+  steps: 0, maxSteps: 8, lastAction: null, lastU: null,
+};
 
 describe('catalogue graphique', () => {
   it('retrouve la cartographie à partir de la question, sans composant de carte', () => {
@@ -29,6 +35,27 @@ describe('catalogue graphique', () => {
 
   it('ne renvoie rien pour une demande sans forme graphique', () => {
     expect(retrieveCharts('liste des objets')).toEqual([]);
+  });
+
+  it('connaît les 42 structures et fait suivre la forme', () => {
+    expect(CHART_FAMILIES).toHaveLength(42);
+    const time = reflectForm('évolution quotidienne du nombre de clients');
+    expect(time).toMatchObject({ id: 6, structure: 'x(t)', fits: ['line'] });
+    const line = expectedPotential(ready, { action: 'design', objectiveId: 'o1', view: 'line', queryId: 'q', needs: [] }, undefined, time!.fits);
+    const donut = expectedPotential(ready, { action: 'design', objectiveId: 'o1', view: 'donut', queryId: 'q', needs: [] }, undefined, time!.fits);
+    expect(line).toBeLessThan(donut);
+    const map = reflectForm('Où se situe le phénomène ?');
+    expect(map?.fits).toBeNull();
+    const fake = expectedPotential(ready, { action: 'design', objectiveId: 'o1', view: 'donut', queryId: 'q', needs: [] }, undefined, null);
+    const table = expectedPotential(ready, { action: 'design', objectiveId: 'o1', view: 'table', queryId: 'q', needs: [] }, undefined, null);
+    expect(table).toBeLessThan(fake);
+  });
+
+  it('range un exemple de tableau comme attracteur, pas comme écran', () => {
+    const brief = chartBrief('analyse des avis clients et de leur sentiment');
+    expect(brief).toMatch(/hypothèse/);
+    expect(brief).toMatch(/Ne recopie pas/);
+    expect(brief).not.toMatch(/xl:col-span|function Shell|Recharts/);
   });
 
   it('deux questions éloignées ne retrouvent pas la même famille', () => {
