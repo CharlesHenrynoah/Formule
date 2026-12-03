@@ -18,6 +18,7 @@ import { isDerivedDataset, recomputeDerivedDatasets } from '../semantic/fusion.j
 import { isolateGenerated } from '../semantic/isolate.js';
 import { steerResolution } from '../semantic/resolution.js';
 import { expectedPotential, fieldFromDuties, orient, potential, trajectoriesOf, withProof, type FieldView, type ReadState } from '../semantic/apf.js';
+import { chartBrief } from '../semantic/chart-rag.js';
 import { computePayload, dutiesFor } from '../semantic/roles.js';
 import { applyPattern, buildMaterial, materialDigest, sufficiency } from '../semantic/material.js';
 import { isMultiSection } from '../semantic/sections.js';
@@ -276,10 +277,12 @@ async function runContractBuild(job: JobRef, input: { prompt: string; fileIds: s
         }
         pending = [];
       }
+      const forms = chartBrief(prompt);
       const raw = await askAgentDecision(prompt, state.objectives, [
         materialDigest(space),
         `potentiel observé ${potential(view, weights).toFixed(2)}`,
         `responsabilités : ${duties.map((d) => d.label).join(', ')}`,
+        ...(forms ? [forms] : []),
         ...state.notes,
       ]);
       const choice = orient(view, trajectoriesOf(raw), weights);

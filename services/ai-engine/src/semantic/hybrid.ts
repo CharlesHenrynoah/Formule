@@ -7,6 +7,7 @@ import { fenceUntrusted, getCollection, getPath } from '@formule/contracts';
 import { z } from 'zod';
 import { lastLlmDiagnostic, llm, llmFailureText, llmRetryable } from '../llm.js';
 import type { CatalogServer } from '../discovery/catalog.js';
+import { chartBrief } from './chart-rag.js';
 import { AGGS, VIEW_KINDS, norm, type ClauseFilter, type ReqTemplate, type Understanding, type ViewKind } from './lexicon.js';
 import { capRequirements, freezeReqs, resolvePeriodFields } from './analytical.js';
 import {
@@ -350,9 +351,10 @@ export async function interpretAndPlan(prompt: string, catalog: CatalogServer[],
     kind: /search_docs|documentation|readme|^docs?$/i.test(t.name) ? 'docs' : 'data',
   }))).slice(0, 48);
 
+  const forms = chartBrief(prompt);
   const messages = [
     { role: 'system' as const, content: CALL_A_SYSTEM + '\n\n' + INTERPRET_FORMAT },
-    { role: 'user' as const, content: `Consigne originale (ne la découpe pas lexicalement) :\n${fenceUntrusted('demande', prompt, 7000)}\n\nCatalogue (kind=docs | data) :\n${fenceUntrusted('outils', JSON.stringify(tools), 5000)}` },
+    { role: 'user' as const, content: `Consigne originale (ne la découpe pas lexicalement) :\n${fenceUntrusted('demande', prompt, 7000)}\n\nCatalogue (kind=docs | data) :\n${fenceUntrusted('outils', JSON.stringify(tools), 5000)}${forms ? `\n\n${forms}` : ''}` },
   ];
   let raw = await llm.json<unknown>(messages, 60_000).catch(() => null);
   const firstDiag = lastLlmDiagnostic();
